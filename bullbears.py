@@ -3336,6 +3336,21 @@ def classify_multitimeframe_alignment(daily_category: str, hourly_category: str)
     return "WAIT — no directional edge", "Unconfirmed"
 
 
+def _pips_or_dollars_value(symbol: str, pips: float) -> float:
+    """Pips for FX; for stocks the same distance in dollars (pip_size is a cent)."""
+    if "=X" in str(symbol).upper():
+        return round(pips + 1e-8, 1)
+    return round(pips * 0.01 + 1e-8, 2)
+
+
+def _pips_or_dollars(symbol: str, pips: float, unit: bool = True) -> str:
+    """'+23.5 pips' for FX, '+$4.49' for stocks."""
+    if "=X" in str(symbol).upper():
+        return f"{pips:+.1f}" + (" pips" if unit else "")
+    dollars = pips * 0.01
+    return f"{'+' if dollars >= 0 else '−'}${abs(dollars):,.2f}"
+
+
 def _read_side(read: str):
     if read in ("BUY / Long favored", "BUY Watch"):
         return "buy"
@@ -3446,8 +3461,7 @@ def scan_multitimeframe_alignment(symbol: str, settings: dict) -> dict | None:
             last_price = safe_float(_trade_level_numbers(hourly_row.get("Last Price", ""))[0]) if _trade_level_numbers(hourly_row.get("Last Price", "")) else np.nan
             if np.isfinite(start_price) and np.isfinite(last_price):
                 move = (last_price - start_price) * (1 if group == "Bullish" else -1) / pip_size(symbol)
-                unit = "pips" if "=X" in symbol.upper() else "cents"
-                since_fields["Move Since Aligned"] = f"{move:+.1f} {unit}"
+                since_fields["Move Since Aligned"] = _pips_or_dollars(symbol, move)
 
     # Use the existing Hourly chart trade plan as an indicative execution plan.
     # No new target prices or stops are invented by this scanner.
@@ -3490,14 +3504,14 @@ def scan_multitimeframe_alignment(symbol: str, settings: dict) -> dict | None:
                 "Suggested Entry": fmt_price(symbol, levels["midpoint"]),
                 "Entry Zone": hourly_row.get("Entry Zone", "—"),
                 "Target Price": hourly_row.get("Target", "—"),
-                "Target Pips": round(reward + 1e-8, 1) if valid else np.nan,
+                "Target Pips": _pips_or_dollars_value(symbol, reward) if valid else np.nan,
                 "Target Pips Range": (
-                    f"{levels['reward_range'][0]:+.1f} to "
-                    f"{levels['reward_range'][1]:+.1f}"
+                    f"{_pips_or_dollars(symbol, levels['reward_range'][0], unit=False)} to "
+                    f"{_pips_or_dollars(symbol, levels['reward_range'][1], unit=False)}"
                     if valid and len(levels["reward_range"]) == 2 else "—"
                 ),
                 "Stop Price": hourly_row.get("Stop", "—"),
-                "Risk Pips": round(risk + 1e-8, 1) if valid else np.nan,
+                "Risk Pips": _pips_or_dollars_value(symbol, risk) if valid else np.nan,
                 "Risk:Reward": f"1 : {levels['rr']:.2f}"
                     if valid and np.isfinite(levels["rr"]) else "—",
                 "Plan Status": (
@@ -3682,12 +3696,18 @@ with tab_alignment:
                         )
                         config = {}
                         if group in ("Bullish", "Bearish"):
+                            stocks = asset_class == "Stocks"
                             config = {
                                 "Target Pips": st.column_config.NumberColumn(
-                                    "Target pips", format="%.1f"
+                                    "Target ($)" if stocks else "Target pips",
+                                    format="$%.2f" if stocks else "%.1f",
+                                ),
+                                "Target Pips Range": st.column_config.TextColumn(
+                                    "Target range ($)" if stocks else "Target pips range"
                                 ),
                                 "Risk Pips": st.column_config.NumberColumn(
-                                    "Risk pips", format="%.1f"
+                                    "Risk ($)" if stocks else "Risk pips",
+                                    format="$%.2f" if stocks else "%.1f",
                                 ),
                             }
                         st.dataframe(
