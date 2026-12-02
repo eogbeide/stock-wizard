@@ -3512,55 +3512,68 @@ with tab_alignment:
         else:
             # Sort aligned candidates by the weaker of the two probability edges.
             mtf_df["_Joint Edge"] = mtf_df[["Daily Edge %", "Hourly Edge %"]].min(axis=1)
-            # Primary view: only aligned candidates with actionable trade-plan columns.
-            aligned = mtf_df.loc[mtf_df["Group"].isin(["Bullish", "Bearish"])].copy()
-            aligned = aligned.sort_values(
-                ["_Joint Edge", "Symbol"], ascending=[False, True]
-            )
-            st.markdown("### Aligned BUY / SELL candidates")
+            # Four visible sections: no category is buried in an expander.
             st.caption(
-                "Suggested entry = midpoint of the Hourly entry zone. Target pips "
-                "and risk pips use that midpoint; the displayed target range uses "
-                "the full zone. Targets and stops are estimates, not guarantees."
+                "Aligned entry = midpoint of the Hourly entry zone. Target/risk pips "
+                "are calculated from that midpoint. Watch signals require confirmation; "
+                "all trade levels are estimates."
             )
-            priority_cols = [
+            aligned_columns = [
                 "Symbol", "Side", "Daily", "Hourly", "Suggested Entry",
                 "Entry Zone", "Target Price", "Target Pips",
                 "Target Pips Range", "Stop Price", "Risk Pips",
                 "Risk:Reward", "Plan Status", "Alignment",
             ]
-            if aligned.empty:
-                st.info("No BUY or SELL symbols currently align across both timeframes.")
-            else:
-                st.dataframe(
-                    aligned[priority_cols], hide_index=True,
-                    use_container_width=True,
-                    column_config={
+            other_columns = [
+                "Symbol", "Daily", "Hourly", "Alignment",
+                "Daily Trend", "Hourly Trend", "Daily Edge %", "Hourly Edge %",
+            ]
+            mtf_sections = (
+                ("Bullish", "🟢 Bullish aligned", "No bullish-aligned symbols in this scan."),
+                ("Bearish", "🔴 Bearish aligned", "No bearish-aligned symbols in this scan."),
+                ("Conflicting", "🟠 Conflicting", "No conflicting symbols in this scan."),
+                ("Unconfirmed", "⚪ Not aligned / WAIT", "No unconfirmed symbols in this scan."),
+            )
+            for group, heading, empty_message in mtf_sections:
+                subset = mtf_df.loc[mtf_df["Group"].eq(group)].copy()
+                subset = subset.sort_values(
+                    ["_Joint Edge", "Symbol"], ascending=[False, True]
+                )
+                st.markdown(f"### {heading} — {len(subset)}")
+                if subset.empty:
+                    st.info(empty_message)
+                    continue
+
+                visible_columns = (
+                    aligned_columns if group in ("Bullish", "Bearish")
+                    else other_columns
+                )
+                config = {}
+                if group in ("Bullish", "Bearish"):
+                    config = {
                         "Target Pips": st.column_config.NumberColumn(
                             "Target pips", format="%.1f"
                         ),
                         "Risk Pips": st.column_config.NumberColumn(
                             "Risk pips", format="%.1f"
                         ),
-                    },
+                    }
+                st.dataframe(
+                    subset[visible_columns],
+                    hide_index=True,
+                    use_container_width=True,
+                    column_config=config,
                 )
                 st.download_button(
-                    "Download aligned trade plans CSV",
-                    data=aligned.drop(columns=["_Joint Edge"]).to_csv(index=False).encode("utf-8"),
-                    file_name=f"stock_wizard_mtf_{asset_class.lower()}_aligned.csv",
+                    f"Download {heading} CSV",
+                    data=subset.drop(columns=["_Joint Edge"]).to_csv(index=False).encode("utf-8"),
+                    file_name=(
+                        f"stock_wizard_mtf_{asset_class.lower()}_"
+                        f"{group.lower()}.csv"
+                    ),
                     mime="text/csv",
-                    key=f"mtf_csv_{asset_class}_aligned",
+                    key=f"mtf_csv_{asset_class}_{group.lower()}",
                 )
-            with st.expander("Other symbols — conflicting / unconfirmed"):
-                other = mtf_df.loc[~mtf_df["Group"].isin(["Bullish", "Bearish"])].copy()
-                if other.empty:
-                    st.info("No conflicting or unconfirmed symbols in this scan.")
-                else:
-                    st.dataframe(
-                        other[["Symbol", "Daily", "Hourly", "Alignment",
-                               "Daily Trend", "Hourly Trend"]],
-                        hide_index=True, use_container_width=True,
-                    )
             with st.expander("All signal details"):
                 complete = mtf_df.sort_values(
                     ["Group", "_Joint Edge", "Symbol"],
