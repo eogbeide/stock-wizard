@@ -3142,7 +3142,7 @@ def render_tradingview_style_chart(symbol: str, df: pd.DataFrame, timeframe: str
     plt.close(fig)
 
 
-tab_chart, tab_tv_chart, tab_rsi_oversold, tab_green_zone, tab_npx_up_cross, tab_ema30_cross, tab_scanner, tab_buy_sell, tab_trade_action, tab_daily_sr_cross, tab_daily_dips, tab_ntd_cross, tab_hma_cross, tab_rules = st.tabs([
+tab_chart, tab_tv_chart, tab_rsi_oversold, tab_green_zone, tab_npx_up_cross, tab_ema30_cross, tab_scanner, tab_buy_sell, tab_favorites, tab_trade_action, tab_daily_sr_cross, tab_daily_dips, tab_ntd_cross, tab_hma_cross, tab_rules = st.tabs([
     "Trading Chart",
     "TradingView Chart",
     "RSI ≤ 30",
@@ -3151,6 +3151,7 @@ tab_chart, tab_tv_chart, tab_rsi_oversold, tab_green_zone, tab_npx_up_cross, tab
     "30EMA Cross",
     "Scanner",
     "Buy/Sell",
+    "Favorites",
     "Trade Action",
     "S/R Cross",
     "Dips",
@@ -3936,6 +3937,150 @@ with tab_buy_sell:
 
 
 
+
+
+# =========================
+# Probability Favorites — shares the chart's exact probability-read classifier.
+# =========================
+def scan_probability_favorites(symbol: str, scan_cfg: dict) -> dict | None:
+    """Classify a symbol exactly as its chart probability panel does."""
+    data = fetch_market_ohlc(symbol, scan_cfg["period"], scan_cfg["interval"])
+    if data.empty or len(data) < max(60, scan_cfg["trend_lookback"] // 2):
+        return None
+    data = prepare_indicators(data, scan_cfg, symbol)
+    _, slope, _ = regression_line(data["Close"], scan_cfg["trend_lookback"])
+    trade = classify_trade(symbol, data, slope, scan_cfg)
+    read = probability_trade_read(trade)
+    label_map = {
+        "BUY / Long favored": "Buy Favored",
+        "SELL / Short favored": "Sell Favored",
+        "BUY Watch": "Buy Watch",
+        "SELL Watch": "Sell Watch",
+    }
+    category = label_map.get(read["Read"])
+    if category is None:
+        return None  # WAIT signals are not part of these four groups.
+    timestamp = trade.get("Last Bar Timestamp")
+    try:
+        date_text = pd.Timestamp(timestamp).strftime("%Y-%m-%d %H:%M %Z")
+    except Exception:
+        date_text = "n/a"
+    return {
+        "Category": category,
+        "Symbol": symbol,
+        "Long %": round(read["Long Probability"], 1),
+        "Short %": round(read["Short Probability"], 1),
+        "Edge %": round(read["Probability Edge"], 1),
+        "Price Trend": trade_trend_alignment(trade)["Trend Direction"],
+        "Signal State": trade.get("State", "WAIT"),
+        "Last Price": fmt_price(symbol, trade.get("Last Close")),
+        "Entry Zone": trade.get("Entry Zone", "n/a"),
+        "Target": trade.get("Target 1", "n/a"),
+        "Stop": trade.get("Stop / Invalidation", "n/a"),
+        "Plan": "Watch only" if trade.get("Plan Indicative") else "Setup",
+        "Last Bar (Pacific)": date_text,
+    }
+
+
+with tab_favorites:
+    st.subheader(f"{asset_class} — Buy / Sell Favorites & Watchlists")
+    st.caption(
+        "Uses the exact same rule-based probability thresholds as the chart panel. "
+        "These percentages are heuristic signal scores, not measured win probabilities. "
+        "WATCH is not a confirmed trade signal."
+    )
+    fav_left, fav_right = st.columns([1, 2])
+    fav_tf = fav_left.radio(
+        "Timeframe", ["Daily", "Hourly"], horizontal=True,
+        key=f"prob_favorites_tf_{asset_class}",
+    )
+    fav_symbols = fav_right.multiselect(
+        "Symbols to scan", options=sorted(current_universe),
+        default=sorted(current_universe),
+        key=f"prob_favorites_symbols_{asset_class}",
+    )
+    fav_cfg = _chart_timeframe_config(cfg, fav_tf)
+    fav_signature = repr((
+        asset_class, fav_tf, tuple(sorted(fav_symbols)),
+        tuple(sorted((k, repr(v)) for k, v in fav_cfg.items())),
+    ))
+    fav_cache_key = f"prob_favorites_results_{asset_class}"
+
+    if st.button(
+        f"Scan {fav_tf} Favorites", type="primary",
+        key=f"prob_favorites_run_{asset_class}", use_container_width=True,
+    ):
+        rows, errors = [], []
+        progress = st.progress(0)
+        status = st.empty()
+        for idx, fav_symbol in enumerate(fav_symbols):
+            status.caption(f"Scanning {fav_symbol} ({fav_tf})")
+            try:
+                row = scan_probability_favorites(fav_symbol, fav_cfg)
+                if row is not None:
+                    rows.append(row)
+            except Exception as exc:
+                errors.append(f"{fav_symbol}: {exc}")
+            progress.progress((idx + 1) / max(1, len(fav_symbols)))
+        progress.empty()
+        status.empty()
+        st.session_state[fav_cache_key] = {
+            "signature": fav_signature,
+            "rows": rows,
+            "errors": errors,
+            "scanned": len(fav_symbols),
+            "timestamp": pd.Timestamp.now(tz=PACIFIC).strftime("%Y-%m-%d %H:%M:%S %Z"),
+        }
+
+    fav_saved = st.session_state.get(fav_cache_key)
+    categories = ("Buy Favored", "Sell Favored", "Buy Watch", "Sell Watch")
+    if not fav_saved:
+        st.info("Choose Daily or Hourly and click Scan to populate all four tables.")
+    elif fav_saved["signature"] != fav_signature:
+        st.warning("Timeframe, symbols, or indicator settings changed. Run Scan again to refresh.")
+    else:
+        favorites = pd.DataFrame(fav_saved["rows"])
+        st.caption(
+            f"Last scan: {fav_saved['timestamp']} · "
+            f"{fav_saved['scanned']} symbols requested · "
+            f"{len(favorites)} matching symbols · "
+            f"{len(fav_saved['errors'])} errors"
+        )
+        count_cols = st.columns(4)
+        for col, category in zip(count_cols, categories):
+            count = int((favorites["Category"] == category).sum()) if not favorites.empty else 0
+            col.metric(category, count)
+
+        st.markdown("### Signal groups")
+        group_tabs = st.tabs(["🟢 Buy Favored", "🔴 Sell Favored",
+                              "🟡 Buy Watch", "🟠 Sell Watch"])
+        for group_tab, category in zip(group_tabs, categories):
+            with group_tab:
+                if favorites.empty:
+                    subset = pd.DataFrame()
+                else:
+                    subset = favorites.loc[favorites["Category"] == category].copy()
+                if subset.empty:
+                    st.info(f"No {category} symbols found for {fav_tf}.")
+                else:
+                    subset = subset.sort_values(
+                        ["Edge %", "Symbol"], ascending=[False, True],
+                    )
+                    st.dataframe(
+                        subset.drop(columns=["Category"]),
+                        use_container_width=True, hide_index=True,
+                    )
+                    st.download_button(
+                        f"Download {category} CSV",
+                        data=subset.to_csv(index=False).encode("utf-8"),
+                        file_name=f"stock_wizard_{fav_tf.lower()}_{category.lower().replace(' ', '_')}.csv",
+                        mime="text/csv",
+                        key=f"fav_csv_{asset_class}_{category.replace(' ', '_')}",
+                    )
+        if fav_saved["errors"]:
+            with st.expander(f"Scan errors ({len(fav_saved['errors'])})"):
+                st.code("\n".join(fav_saved["errors"]))
+        st.caption("WAIT outcomes are intentionally excluded. Entry/target/stop for neutral signals can be hypothetical.")
 
 # =========================
 # Confirmed trade-action scanner — uses the same engine as chart and existing scanner.
