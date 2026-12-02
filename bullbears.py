@@ -3435,7 +3435,8 @@ def alignment_start(symbol: str, daily_cfg: dict, hourly_cfg: dict, side: str):
     hourly = fetch_market_ohlc(symbol, hourly_cfg["period"], hourly_cfg["interval"])
     after = hourly.loc[hourly.index >= when.tz_convert(hourly.index.tz)] if not hourly.empty else hourly
     price = safe_float(after["Close"].iloc[0]) if len(after) else h[1]
-    return when, price, capped, favored
+    just = len(after) <= 1   # began on the latest (still forming) candle: no move to measure yet
+    return when, price, capped, favored, just
 
 
 def scan_multitimeframe_alignment(symbol: str, settings: dict) -> dict | None:
@@ -3486,7 +3487,7 @@ def scan_multitimeframe_alignment(symbol: str, settings: dict) -> dict | None:
         except Exception:
             started = None
         if started is not None:
-            when, start_price, capped, favored = started
+            when, start_price, capped, favored, just = started
             fmt = lambda t: pd.Timestamp(t).tz_convert(PACIFIC).strftime("%a %d %b %H:%M")
             since_fields["Aligned Since (Pacific)"] = ("before " if capped else "") + fmt(when)
             if favored is None:
@@ -3494,13 +3495,13 @@ def scan_multitimeframe_alignment(symbol: str, settings: dict) -> dict | None:
             elif favored[0] == "since":
                 since_fields["Both Favored (Pacific)"] = "since " + fmt(favored[1])
             else:
-                end = pd.Timestamp(favored[2]).tz_convert(PACIFIC)
-                since_fields["Both Favored (Pacific)"] = "last " + fmt(favored[1]) + "–" + (
-                    end.strftime("%H:%M") if end.date() == pd.Timestamp(favored[1]).tz_convert(PACIFIC).date() else fmt(end))
+                start, end = pd.Timestamp(favored[1]).tz_convert(PACIFIC), pd.Timestamp(favored[2]).tz_convert(PACIFIC)
+                since_fields["Both Favored (Pacific)"] = "last " + fmt(start) + (
+                    "" if end == start else "–" + (end.strftime("%H:%M") if end.date() == start.date() else fmt(end)))
             last_price = safe_float(_trade_level_numbers(hourly_row.get("Last Price", ""))[0]) if _trade_level_numbers(hourly_row.get("Last Price", "")) else np.nan
             if np.isfinite(start_price) and np.isfinite(last_price):
                 move = (last_price - start_price) * (1 if group == "Bullish" else -1) / pip_size(symbol)
-                since_fields["Move Since Aligned"] = _pips_or_dollars(symbol, move)
+                since_fields["Move Since Aligned"] = "just aligned" if just else _pips_or_dollars(symbol, move)
 
     # Use the existing Hourly chart trade plan as an indicative execution plan.
     # No new target prices or stops are invented by this scanner.
@@ -3744,7 +3745,32 @@ with tab_alignment:
                         config = {}
                         if group in ("Bullish", "Bearish"):
                             stocks = asset_class == "Stocks"
+                            unit = "dollars and cents a share" if stocks else "pips"
                             config = {
+                                "Aligned Since (Pacific)": st.column_config.TextColumn(
+                                    "Aligned Since (Pacific)",
+                                    help="When the Daily and Hourly charts began pointing the same way "
+                                         "(Favored or Watch). 'before' means longer than the look-back.",
+                                ),
+                                "Both Favored (Pacific)": st.column_config.TextColumn(
+                                    "Both Favored (Pacific)",
+                                    help="'since': both charts are Favored now, from that time. "
+                                         "'last': when both were last Favored together. The email alerts use this.",
+                                ),
+                                "Suggested Entry": st.column_config.TextColumn(
+                                    "Suggested Entry",
+                                    help="Midpoint of the Hourly entry zone (between the 30 EMA and the price). "
+                                         "The email alerts use a limit at the 30 EMA instead.",
+                                ),
+                                "Price Now": st.column_config.TextColumn(
+                                    "Price Now", help="Latest price, including the candle still forming.",
+                                ),
+                                "Move Since Aligned": st.column_config.TextColumn(
+                                    "Move Since Aligned",
+                                    help=f"Price now against the price when the charts began agreeing ({unit}, "
+                                         "positive = in the trade's favour). Not measured from the Suggested Entry. "
+                                         "'just aligned' = it began on the latest candle.",
+                                ),
                                 "Target Pips": st.column_config.NumberColumn(
                                     "Target ($)" if stocks else "Target pips",
                                     format="$%.2f" if stocks else "%.1f",
