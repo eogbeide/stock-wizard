@@ -3468,33 +3468,33 @@ with tab_alignment:
     )
     with st.expander("📧 Email alerts — new MTF alignments", expanded=False):
         st.write(
-            "Send emails when a symbol newly enters a bullish or bearish alignment. "
-            "By default, both Daily and Hourly must be Favored (Watch is excluded). "
-            "The first successful scan establishes a baseline without sending old signals."
-        )
-        st.caption(
-            "Configure SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASSWORD, "
-            "ALERT_EMAIL_TO, and ALERT_DB_PATH in your hosting environment. "
-            "For automatic notifications, schedule the separate "
-            "stock_wizard_alert_worker.py process; Streamlit page refresh is not a scheduler."
+            "Emails are sent automatically by the Stock Wizard server when a symbol newly "
+            "turns Buy Favored (or Sell Favored) on both the Daily and the 15-minute chart. "
+            "Forex is checked every 15 minutes on weekdays, Stocks while the US market is open. "
+            "Each symbol is emailed once per alignment; at most 8 emails a day."
         )
         if st.button("Check email alignments now", key="mtf_email_check_now"):
             try:
-                from stock_wizard_alert_worker import run_scan
-                with st.spinner("Checking all configured markets for new alignments..."):
-                    alert_stats = run_scan()
-                st.success(
-                    f"Alert check complete: {alert_stats['sent']} email(s) sent, "
-                    f"{alert_stats['unchanged']} unchanged, "
-                    f"{alert_stats['baseline']} baselined, "
-                    f"{alert_stats['errors']} errors."
-                )
+                import requests
+                with st.spinner("Asking the Stock Wizard server to check (up to a minute if it was asleep)..."):
+                    r = requests.post("https://stock-wizard.onrender.com/api/mtf/check", timeout=150)
+                    r.raise_for_status()
+                    res = r.json()
+                if not res.get("enabled"):
+                    st.warning(res.get("message", "Email alerts are off."))
+                else:
+                    st.success(res.get("message", "Checked."))
+                    for m, v in (res.get("last") or {}).items():
+                        if v.get("error"):
+                            st.error(f"{m}: {v['error']}")
+                            continue
+                        new = ", ".join(v.get("new") or []) or "none"
+                        status = {"sent": "email sent", "nothing new": "no new alignments",
+                                  "daily email limit": "daily email limit reached"}.get(v.get("status"), v.get("status", ""))
+                        st.caption(f"{m}: {v.get('aligned', 0)} of {v.get('symbols', 0)} aligned now · {status} · new: {new} "
+                                   f"(checked {str(v.get('at', ''))[:16].replace('T', ' ')} UTC)")
             except Exception as alert_error:
-                st.error(f"Alert scan error: {alert_error}")
-        st.caption(
-            "Settings and duplicate suppression are shared by the manual check and "
-            "the scheduled worker only if both processes use the same persistent database."
-        )
+                st.error(f"Couldn't reach the Stock Wizard server: {alert_error}")
 
     mtf_symbols = st.multiselect(
         "Symbols to compare", options=sorted(current_universe),
