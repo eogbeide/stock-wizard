@@ -3348,6 +3348,7 @@ def _pips_or_dollars(symbol: str, pips: float, unit: bool = True) -> str:
     if "=X" in str(symbol).upper():
         return f"{pips:+.1f}" + (" pips" if unit else "")
     dollars = pips * 0.01
+    dollars = 0.0 if abs(dollars) < 0.005 else dollars
     return f"{'+' if dollars >= 0 else '−'}${abs(dollars):,.2f}"
 
 
