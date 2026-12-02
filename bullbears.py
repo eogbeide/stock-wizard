@@ -3666,8 +3666,8 @@ with tab_alignment:
                 "all trade levels are estimates."
             )
             aligned_columns = [
-                "Symbol", "Side", "Price Now", "Daily", "Hourly", "Aligned Since (Pacific)",
-                "Move Since Aligned", "Suggested Entry",
+                "Symbol", "Side", "Daily", "Hourly", "Aligned Since (Pacific)",
+                "Move Since Aligned", "Price Now", "Suggested Entry",
                 "Entry Zone", "Target Price", "Target Pips",
                 "Target Pips Range", "Stop Price", "Risk Pips",
                 "Risk:Reward", "Plan Status", "Alignment",
