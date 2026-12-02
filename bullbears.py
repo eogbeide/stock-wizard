@@ -134,23 +134,50 @@ div[data-baseweb="tab"] { flex: 0 0 auto !important; }
 }
 
 
-/* Multi-row navigation: all sections stay visible without horizontal tab scrolling. */
-div[data-testid="stTabs"] div[data-baseweb="tab-list"] {
-    display: flex !important;
-    flex-wrap: wrap !important;
-    overflow-x: visible !important;
-    white-space: normal !important;
-    gap: 0.25rem 0.45rem !important;
+/* Main tab list only: prevents BaseWeb's horizontal-scrolling strip from
+   clipping the second row. */
+div[data-testid="stTabs"] [data-baseweb="tab-list"]:has(> [data-baseweb="tab"]:nth-child(16)) {
+    display: grid !important;
+    grid-template-columns: repeat(8, minmax(0, 1fr)) !important;
+    width: 100% !important;
+    min-width: 0 !important;
+    max-width: 100% !important;
     height: auto !important;
+    gap: 0.35rem !important;
+    overflow: visible !important;
+    white-space: normal !important;
+}
+div[data-testid="stTabs"] [data-baseweb="tab-list"]:has(> [data-baseweb="tab"]:nth-child(16))
+> [data-baseweb="tab"] {
+    min-width: 0 !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    min-height: 2.6rem !important;
+    height: auto !important;
+    padding: 0.45rem 0.25rem !important;
+    justify-content: center !important;
+    text-align: center !important;
+    white-space: normal !important;
+    overflow-wrap: anywhere !important;
+    line-height: 1.15 !important;
+}
+/* Streamlit's tab scroll container and end controls should not obscure
+   the main tab grid. */
+div[data-testid="stTabs"]:has([data-baseweb="tab-list"] > [data-baseweb="tab"]:nth-child(16))
+[data-testid="stTabBar"] {
+    overflow: visible !important;
     max-width: 100% !important;
 }
-div[data-testid="stTabs"] button[data-baseweb="tab"] {
-    flex: 0 0 auto !important;
-    min-width: 0 !important;
-    padding: 0.45rem 0.65rem !important;
-    white-space: nowrap !important;
+@media (max-width: 1099px) {
+  div[data-testid="stTabs"] [data-baseweb="tab-list"]:has(> [data-baseweb="tab"]:nth-child(16)) {
+      grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
+  }
 }
-
+@media (max-width: 580px) {
+  div[data-testid="stTabs"] [data-baseweb="tab-list"]:has(> [data-baseweb="tab"]:nth-child(16)) {
+      grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  }
+}
 </style>
 """,
     unsafe_allow_html=True,
