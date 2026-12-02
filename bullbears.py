@@ -3433,7 +3433,7 @@ def scan_multitimeframe_alignment(symbol: str, settings: dict) -> dict | None:
     )
 
     # When the two charts began agreeing, and the move since then.
-    since_fields = {"Aligned Since": "—", "Move Since Aligned": "—"}
+    since_fields = {"Aligned Since (Pacific)": "—", "Move Since Aligned": "—"}
     if group in ("Bullish", "Bearish"):
         try:
             started = alignment_start(symbol, daily_cfg, hourly_cfg, "buy" if group == "Bullish" else "sell")
@@ -3442,7 +3442,7 @@ def scan_multitimeframe_alignment(symbol: str, settings: dict) -> dict | None:
         if started is not None:
             when, start_price, capped = started
             when_text = pd.Timestamp(when).tz_convert(PACIFIC).strftime("%a %d %b %H:%M")
-            since_fields["Aligned Since"] = ("before " if capped else "") + when_text
+            since_fields["Aligned Since (Pacific)"] = ("before " if capped else "") + when_text
             last_price = safe_float(_trade_level_numbers(hourly_row.get("Last Price", ""))[0]) if _trade_level_numbers(hourly_row.get("Last Price", "")) else np.nan
             if np.isfinite(start_price) and np.isfinite(last_price):
                 move = (last_price - start_price) * (1 if group == "Bullish" else -1) / pip_size(symbol)
@@ -3646,7 +3646,7 @@ with tab_alignment:
                 "all trade levels are estimates."
             )
             aligned_columns = [
-                "Symbol", "Side", "Daily", "Hourly", "Aligned Since",
+                "Symbol", "Side", "Daily", "Hourly", "Aligned Since (Pacific)",
                 "Move Since Aligned", "Suggested Entry",
                 "Entry Zone", "Target Price", "Target Pips",
                 "Target Pips Range", "Stop Price", "Risk Pips",
