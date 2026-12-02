@@ -3366,15 +3366,15 @@ def _side_run_start(symbol: str, time_cfg: dict, side: str, max_back: int):
 
     Steps back one bar at a time, re-reading the chart as it looked then (the
     indicators only use past bars, so they're computed once). Returns
-    (timestamp, close at that bar, capped), capped=True when the run is longer
-    than max_back bars.
+    (timestamp, close at that bar, capped, reads), capped=True when the run is
+    longer than max_back bars; reads = [(bar time, read)] for the run, newest first.
     """
     data = fetch_market_ohlc(symbol, time_cfg["period"], time_cfg["interval"])
     if data.empty:
         return None
     df = prepare_indicators(data, time_cfg, symbol)
     min_bars = max(60, time_cfg["trend_lookback"] // 2)
-    start = len(df) - 1
+    start, reads = len(df) - 1, []
     for n in range(len(df), max(min_bars, len(df) - max_back) - 1, -1):
         sub = df.iloc[:n]
         _, slope, _ = regression_line(sub["Close"], time_cfg["trend_lookback"])
@@ -3382,9 +3382,37 @@ def _side_run_start(symbol: str, time_cfg: dict, side: str, max_back: int):
         if _read_side(read) != side:
             break
         start = n - 1
+        reads.append((pd.Timestamp(sub.index[-1]), read))
     else:
-        return df.index[start], safe_float(df["Close"].iloc[start]), True
-    return df.index[start], safe_float(df["Close"].iloc[start]), False
+        return df.index[start], safe_float(df["Close"].iloc[start]), True, reads
+    return df.index[start], safe_float(df["Close"].iloc[start]), False, reads
+
+
+def favored_window(d_reads: list, h_reads: list, side: str):
+    """When both charts were last Favored together within the current alignment.
+
+    Returns ("since", start, None) while both are Favored now, ("last", start,
+    end) for the most recent stretch when they were, or None if they weren't.
+    Each intraday bar is paired with the latest daily read at or before it.
+    """
+    fav = "BUY / Long favored" if side == "buy" else "SELL / Short favored"
+    daily = sorted((t if t.tzinfo else t.tz_localize(PACIFIC), r) for t, r in d_reads)
+
+    def daily_at(t):
+        r = None
+        for dt, dr in daily:
+            if dt <= t.tz_convert(dt.tz):
+                r = dr
+        return r
+
+    both = [(t, r == fav and daily_at(t) == fav) for t, r in h_reads]   # newest first
+    first = next((i for i, (_, b) in enumerate(both) if b), None)
+    if first is None:
+        return None
+    j = first
+    while j + 1 < len(both) and both[j + 1][1]:
+        j += 1
+    return ("since", both[j][0], None) if first == 0 else ("last", both[j][0], both[first][0])
 
 
 def alignment_start(symbol: str, daily_cfg: dict, hourly_cfg: dict, side: str):
@@ -3402,11 +3430,12 @@ def alignment_start(symbol: str, daily_cfg: dict, hourly_cfg: dict, side: str):
     later_is_hourly = h_time >= d_time.tz_convert(h_time.tz)
     when = h_time if later_is_hourly else d_time
     capped = h[2] if later_is_hourly else d[2]
+    favored = favored_window(d[3], h[3], side)
     # Price when they began agreeing: the Hourly close at (or just after) that time.
     hourly = fetch_market_ohlc(symbol, hourly_cfg["period"], hourly_cfg["interval"])
     after = hourly.loc[hourly.index >= when.tz_convert(hourly.index.tz)] if not hourly.empty else hourly
     price = safe_float(after["Close"].iloc[0]) if len(after) else h[1]
-    return when, price, capped
+    return when, price, capped, favored
 
 
 def scan_multitimeframe_alignment(symbol: str, settings: dict) -> dict | None:
@@ -3450,16 +3479,24 @@ def scan_multitimeframe_alignment(symbol: str, settings: dict) -> dict | None:
     )
 
     # When the two charts began agreeing, and the move since then.
-    since_fields = {"Aligned Since (Pacific)": "—", "Move Since Aligned": "—"}
+    since_fields = {"Aligned Since (Pacific)": "—", "Both Favored (Pacific)": "—", "Move Since Aligned": "—"}
     if group in ("Bullish", "Bearish"):
         try:
             started = alignment_start(symbol, daily_cfg, hourly_cfg, "buy" if group == "Bullish" else "sell")
         except Exception:
             started = None
         if started is not None:
-            when, start_price, capped = started
-            when_text = pd.Timestamp(when).tz_convert(PACIFIC).strftime("%a %d %b %H:%M")
-            since_fields["Aligned Since (Pacific)"] = ("before " if capped else "") + when_text
+            when, start_price, capped, favored = started
+            fmt = lambda t: pd.Timestamp(t).tz_convert(PACIFIC).strftime("%a %d %b %H:%M")
+            since_fields["Aligned Since (Pacific)"] = ("before " if capped else "") + fmt(when)
+            if favored is None:
+                since_fields["Both Favored (Pacific)"] = "not yet"
+            elif favored[0] == "since":
+                since_fields["Both Favored (Pacific)"] = "since " + fmt(favored[1])
+            else:
+                end = pd.Timestamp(favored[2]).tz_convert(PACIFIC)
+                since_fields["Both Favored (Pacific)"] = "last " + fmt(favored[1]) + "–" + (
+                    end.strftime("%H:%M") if end.date() == pd.Timestamp(favored[1]).tz_convert(PACIFIC).date() else fmt(end))
             last_price = safe_float(_trade_level_numbers(hourly_row.get("Last Price", ""))[0]) if _trade_level_numbers(hourly_row.get("Last Price", "")) else np.nan
             if np.isfinite(start_price) and np.isfinite(last_price):
                 move = (last_price - start_price) * (1 if group == "Bullish" else -1) / pip_size(symbol)
@@ -3670,7 +3707,7 @@ with tab_alignment:
             # the chart reads last. Alignment label and target range stay in
             # "All signal details" and the CSV.
             aligned_columns = [
-                "Symbol", "Side", "Aligned Since (Pacific)",
+                "Symbol", "Side", "Aligned Since (Pacific)", "Both Favored (Pacific)",
                 "Suggested Entry", "Price Now", "Move Since Aligned",
                 "Entry Zone", "Target Price", "Target Pips",
                 "Stop Price", "Risk Pips", "Risk:Reward",
