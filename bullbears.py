@@ -3558,9 +3558,13 @@ with tab_alignment:
     with st.expander("📧 Email alerts — new MTF alignments", expanded=False):
         st.write(
             "Emails are sent automatically by the Stock Wizard server when a symbol newly "
-            "turns Buy Favored (or Sell Favored) on both the Daily and the 15-minute chart. "
-            "Forex is checked every 15 minutes on weekdays, Stocks while the US market is open. "
-            "Each symbol is emailed once per alignment; at most 8 emails a day."
+            "turns Buy Favored (or Sell Favored) on both the Daily and the 1-hour chart. "
+            "The email gives a limit order at the 1-hour 30 EMA, good for 8 hourly candles, "
+            "then tells you when it fills, when to cancel it, and when to close "
+            "(target reached, stop hit, or the charts stop agreeing). "
+            "Forex is checked every 15 minutes on weekdays, Stocks while the US market is open; "
+            "at most 8 new-setup emails a day. To see the same charts here, set Hourly chart "
+            "period to 30d and Hourly bar interval to 60m."
         )
         if st.button("Check email alignments now", key="mtf_email_check_now"):
             try:
