@@ -152,6 +152,29 @@ div[data-testid="stTabs"] [data-baseweb="tab-list"]:has(> [data-baseweb="tab"]:n
     white-space: normal !important;
     text-align: center !important;
 }
+/* Four compact MTF category tabs: one row on desktop, two on mobile. */
+div[data-testid="stTabs"] [data-baseweb="tab-list"]:has(> [data-baseweb="tab"]:nth-child(4):last-child) {
+    display: grid !important;
+    grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
+    width: 100% !important;
+    min-width: 0 !important;
+    overflow: visible !important;
+    gap: .35rem !important;
+}
+div[data-testid="stTabs"] [data-baseweb="tab-list"]:has(> [data-baseweb="tab"]:nth-child(4):last-child) > [data-baseweb="tab"] {
+    min-width: 0 !important;
+    width: 100% !important;
+    height: auto !important;
+    white-space: normal !important;
+    text-align: center !important;
+    justify-content: center !important;
+    padding: .55rem .3rem !important;
+}
+@media (max-width: 680px) {
+    div[data-testid="stTabs"] [data-baseweb="tab-list"]:has(> [data-baseweb="tab"]:nth-child(4):last-child) {
+        grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    }
+}
 </style>
 """,
     unsafe_allow_html=True,
@@ -3512,7 +3535,7 @@ with tab_alignment:
         else:
             # Sort aligned candidates by the weaker of the two probability edges.
             mtf_df["_Joint Edge"] = mtf_df[["Daily Edge %", "Hourly Edge %"]].min(axis=1)
-            # Four visible sections: no category is buried in an expander.
+            # Compact nested category tabs: only one result table is visible at a time.
             st.caption(
                 "Aligned entry = midpoint of the Hourly entry zone. Target/risk pips "
                 "are calculated from that midpoint. Watch signals require confirmation; "
@@ -3529,51 +3552,55 @@ with tab_alignment:
                 "Daily Trend", "Hourly Trend", "Daily Edge %", "Hourly Edge %",
             ]
             mtf_sections = (
-                ("Bullish", "🟢 Bullish aligned", "No bullish-aligned symbols in this scan."),
-                ("Bearish", "🔴 Bearish aligned", "No bearish-aligned symbols in this scan."),
+                ("Bullish", "🟢 Bullish", "No bullish-aligned symbols in this scan."),
+                ("Bearish", "🔴 Bearish", "No bearish-aligned symbols in this scan."),
                 ("Conflicting", "🟠 Conflicting", "No conflicting symbols in this scan."),
-                ("Unconfirmed", "⚪ Not aligned / WAIT", "No unconfirmed symbols in this scan."),
+                ("Unconfirmed", "⚪ WAIT / Other", "No unconfirmed symbols in this scan."),
             )
-            for group, heading, empty_message in mtf_sections:
-                subset = mtf_df.loc[mtf_df["Group"].eq(group)].copy()
-                subset = subset.sort_values(
-                    ["_Joint Edge", "Symbol"], ascending=[False, True]
-                )
-                st.markdown(f"### {heading} — {len(subset)}")
-                if subset.empty:
-                    st.info(empty_message)
-                    continue
-
-                visible_columns = (
-                    aligned_columns if group in ("Bullish", "Bearish")
-                    else other_columns
-                )
-                config = {}
-                if group in ("Bullish", "Bearish"):
-                    config = {
-                        "Target Pips": st.column_config.NumberColumn(
-                            "Target pips", format="%.1f"
-                        ),
-                        "Risk Pips": st.column_config.NumberColumn(
-                            "Risk pips", format="%.1f"
-                        ),
-                    }
-                st.dataframe(
-                    subset[visible_columns],
-                    hide_index=True,
-                    use_container_width=True,
-                    column_config=config,
-                )
-                st.download_button(
-                    f"Download {heading} CSV",
-                    data=subset.drop(columns=["_Joint Edge"]).to_csv(index=False).encode("utf-8"),
-                    file_name=(
-                        f"stock_wizard_mtf_{asset_class.lower()}_"
-                        f"{group.lower()}.csv"
-                    ),
-                    mime="text/csv",
-                    key=f"mtf_csv_{asset_class}_{group.lower()}",
-                )
+            category_tabs = st.tabs([
+                f"{label} ({int(mtf_df['Group'].eq(group).sum())})"
+                for group, label, _ in mtf_sections
+            ])
+            for category_tab, (group, heading, empty_message) in zip(category_tabs, mtf_sections):
+                with category_tab:
+                    subset = mtf_df.loc[mtf_df["Group"].eq(group)].copy()
+                    subset = subset.sort_values(
+                        ["_Joint Edge", "Symbol"], ascending=[False, True]
+                    )
+                    st.markdown(f"#### {heading} — {len(subset)} symbols")
+                    if subset.empty:
+                        st.info(empty_message)
+                    else:
+                        visible_columns = (
+                            aligned_columns if group in ("Bullish", "Bearish")
+                            else other_columns
+                        )
+                        config = {}
+                        if group in ("Bullish", "Bearish"):
+                            config = {
+                                "Target Pips": st.column_config.NumberColumn(
+                                    "Target pips", format="%.1f"
+                                ),
+                                "Risk Pips": st.column_config.NumberColumn(
+                                    "Risk pips", format="%.1f"
+                                ),
+                            }
+                        st.dataframe(
+                            subset[visible_columns],
+                            hide_index=True,
+                            use_container_width=True,
+                            column_config=config,
+                        )
+                        st.download_button(
+                            f"Download {heading} CSV",
+                            data=subset.drop(columns=["_Joint Edge"]).to_csv(index=False).encode("utf-8"),
+                            file_name=(
+                                f"stock_wizard_mtf_{asset_class.lower()}_"
+                                f"{group.lower()}.csv"
+                            ),
+                            mime="text/csv",
+                            key=f"mtf_csv_{asset_class}_{group.lower()}",
+                        )
             with st.expander("All signal details"):
                 complete = mtf_df.sort_values(
                     ["Group", "_Joint Edge", "Symbol"],
