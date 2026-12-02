@@ -3346,6 +3346,7 @@ def _pips_or_dollars_value(symbol: str, pips: float) -> float:
 def _pips_or_dollars(symbol: str, pips: float, unit: bool = True) -> str:
     """'+23.5 pips' for FX, '+$4.49' for stocks."""
     if "=X" in str(symbol).upper():
+        pips = 0.0 if abs(pips) < 0.05 else pips
         return f"{pips:+.1f}" + (" pips" if unit else "")
     dollars = pips * 0.01
     dollars = 0.0 if abs(dollars) < 0.005 else dollars
@@ -3665,12 +3666,15 @@ with tab_alignment:
                 "are calculated from that midpoint. Watch signals require confirmation; "
                 "all trade levels are estimates."
             )
+            # Decision order: what and when, entry vs. now, then the plan;
+            # the chart reads last. Alignment label and target range stay in
+            # "All signal details" and the CSV.
             aligned_columns = [
-                "Symbol", "Side", "Daily", "Hourly", "Aligned Since (Pacific)",
-                "Move Since Aligned", "Price Now", "Suggested Entry",
+                "Symbol", "Side", "Aligned Since (Pacific)",
+                "Suggested Entry", "Price Now", "Move Since Aligned",
                 "Entry Zone", "Target Price", "Target Pips",
-                "Target Pips Range", "Stop Price", "Risk Pips",
-                "Risk:Reward", "Plan Status", "Alignment",
+                "Stop Price", "Risk Pips", "Risk:Reward",
+                "Daily", "Hourly", "Plan Status",
             ]
             other_columns = [
                 "Symbol", "Price Now", "Daily", "Hourly", "Alignment",
@@ -3716,8 +3720,25 @@ with tab_alignment:
                                     format="$%.2f" if stocks else "%.1f",
                                 ),
                             }
+                        def _tone(v):
+                            t = str(v).strip()
+                            if t in ("BUY",) or t.startswith("+") and t not in ("+0.0 pips", "+$0.00"):
+                                return "color: #16a34a; font-weight: 600"
+                            if t in ("SELL",) or t.startswith(("−", "-")):
+                                return "color: #dc2626; font-weight: 600"
+                            return ""
+                        table = subset[visible_columns]
+                        tone_cols = [c for c in ("Side", "Move Since Aligned") if c in table.columns]
+                        try:
+                            shown = table.style.map(_tone, subset=tone_cols) if tone_cols else table
+                        except AttributeError:  # pandas < 2.1
+                            shown = table.style.applymap(_tone, subset=tone_cols) if tone_cols else table
+                        try:
+                            config["Symbol"] = st.column_config.TextColumn("Symbol", pinned=True)
+                        except TypeError:  # older Streamlit without pinned columns
+                            pass
                         st.dataframe(
-                            subset[visible_columns],
+                            shown,
                             hide_index=True,
                             use_container_width=True,
                             column_config=config,
