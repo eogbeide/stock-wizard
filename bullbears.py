@@ -3543,6 +3543,7 @@ def scan_multitimeframe_alignment(symbol: str, settings: dict) -> dict | None:
         "Hourly Last Bar": hourly_row.get("Last Bar (Pacific)", "n/a"),
         "Daily Price": daily_row.get("Last Price", "n/a"),
         "Hourly Price": hourly_row.get("Last Price", "n/a"),
+        "Price Now": hourly_row.get("Last Price", "n/a"),
         **since_fields,
     }
 
@@ -3665,14 +3666,14 @@ with tab_alignment:
                 "all trade levels are estimates."
             )
             aligned_columns = [
-                "Symbol", "Side", "Daily", "Hourly", "Aligned Since (Pacific)",
+                "Symbol", "Side", "Price Now", "Daily", "Hourly", "Aligned Since (Pacific)",
                 "Move Since Aligned", "Suggested Entry",
                 "Entry Zone", "Target Price", "Target Pips",
                 "Target Pips Range", "Stop Price", "Risk Pips",
                 "Risk:Reward", "Plan Status", "Alignment",
             ]
             other_columns = [
-                "Symbol", "Daily", "Hourly", "Alignment",
+                "Symbol", "Price Now", "Daily", "Hourly", "Alignment",
                 "Daily Trend", "Hourly Trend", "Daily Edge %", "Hourly Edge %",
             ]
             mtf_sections = (
