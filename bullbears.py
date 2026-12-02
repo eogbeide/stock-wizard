@@ -3142,7 +3142,7 @@ def render_tradingview_style_chart(symbol: str, df: pd.DataFrame, timeframe: str
     plt.close(fig)
 
 
-tab_chart, tab_tv_chart, tab_rsi_oversold, tab_green_zone, tab_npx_up_cross, tab_ema30_cross, tab_scanner, tab_buy_sell, tab_favorites, tab_trade_action, tab_daily_sr_cross, tab_daily_dips, tab_ntd_cross, tab_hma_cross, tab_rules = st.tabs([
+tab_chart, tab_tv_chart, tab_rsi_oversold, tab_green_zone, tab_npx_up_cross, tab_ema30_cross, tab_scanner, tab_buy_sell, tab_favorites, tab_alignment, tab_trade_action, tab_daily_sr_cross, tab_daily_dips, tab_ntd_cross, tab_hma_cross, tab_rules = st.tabs([
     "Trading Chart",
     "TradingView Chart",
     "RSI ≤ 30",
@@ -3152,6 +3152,7 @@ tab_chart, tab_tv_chart, tab_rsi_oversold, tab_green_zone, tab_npx_up_cross, tab
     "Scanner",
     "Buy/Sell",
     "Favorites",
+    "MTF Alignment",
     "Trade Action",
     "S/R Cross",
     "Dips",
@@ -4081,6 +4082,233 @@ with tab_favorites:
             with st.expander(f"Scan errors ({len(fav_saved['errors'])})"):
                 st.code("\n".join(fav_saved["errors"]))
         st.caption("WAIT outcomes are intentionally excluded. Entry/target/stop for neutral signals can be hypothetical.")
+
+# =========================
+# Multi-Timeframe Alignment — compare the exact chart probability categories
+# =========================
+def classify_multitimeframe_alignment(daily_category: str, hourly_category: str) -> tuple[str, str]:
+    """Return a non-trading directional interpretation and its display group.
+
+    A Watch category is NOT a confirmed entry. Opposing directions remain
+    conflicts even if one or both signals are only Watch.
+    """
+    d = str(daily_category or "WAIT")
+    h = str(hourly_category or "WAIT")
+    def side(value):
+        if value.startswith("Buy "):
+            return "buy"
+        if value.startswith("Sell "):
+            return "sell"
+        return None
+
+    ds, hs = side(d), side(h)
+    if ds and hs and ds != hs:
+        return "Conflicting", "Conflicting"
+    if ds == hs == "buy":
+        if d == "Buy Favored" and h == "Buy Favored":
+            return "Bullish aligned — both favored", "Bullish"
+        if d == "Buy Favored":
+            return "Bullish aligned — hourly watch", "Bullish"
+        if h == "Buy Favored":
+            return "Early bullish — daily watch", "Bullish"
+        return "Bullish watch — both developing", "Bullish"
+    if ds == hs == "sell":
+        if d == "Sell Favored" and h == "Sell Favored":
+            return "Bearish aligned — both favored", "Bearish"
+        if d == "Sell Favored":
+            return "Bearish aligned — hourly watch", "Bearish"
+        if h == "Sell Favored":
+            return "Early bearish — daily watch", "Bearish"
+        return "Bearish watch — both developing", "Bearish"
+    if ds and not hs:
+        return "Daily-only bias — hourly WAIT", "Unconfirmed"
+    if hs and not ds:
+        return "Hourly-only signal — daily WAIT", "Unconfirmed"
+    return "WAIT — no directional edge", "Unconfirmed"
+
+
+def scan_multitimeframe_alignment(symbol: str, settings: dict) -> dict | None:
+    """Use one independent chart-probability scan per timeframe for each symbol."""
+    daily_cfg = _chart_timeframe_config(settings, "Daily")
+    hourly_cfg = _chart_timeframe_config(settings, "Hourly")
+    daily_row = scan_probability_favorites(symbol, daily_cfg)
+    hourly_row = scan_probability_favorites(symbol, hourly_cfg)
+
+    # scan_probability_favorites deliberately omits WAIT; None can also mean
+    # unavailable/insufficient data. Check this separately to prevent falsely
+    # identifying missing market data as WAIT.
+    def read_full(time_cfg, row):
+        if row is not None:
+            return row
+        data = fetch_market_ohlc(symbol, time_cfg["period"], time_cfg["interval"])
+        if data.empty or len(data) < max(60, time_cfg["trend_lookback"] // 2):
+            return None
+        data = prepare_indicators(data, time_cfg, symbol)
+        _, slope, _ = regression_line(data["Close"], time_cfg["trend_lookback"])
+        trade = classify_trade(symbol, data, slope, time_cfg)
+        read = probability_trade_read(trade)
+        return {
+            "Category": "WAIT",
+            "Long %": round(read["Long Probability"], 1),
+            "Short %": round(read["Short Probability"], 1),
+            "Edge %": round(read["Probability Edge"], 1),
+            "Price Trend": trade_trend_alignment(trade)["Trend Direction"],
+            "Last Price": fmt_price(symbol, trade.get("Last Close")),
+            "Signal State": trade.get("State", "WAIT"),
+            "Last Bar (Pacific)": str(trade.get("Last Bar Timestamp", "n/a")),
+        }
+
+    daily_row = read_full(daily_cfg, daily_row)
+    hourly_row = read_full(hourly_cfg, hourly_row)
+    if daily_row is None or hourly_row is None:
+        return None
+
+    label, group = classify_multitimeframe_alignment(
+        daily_row["Category"], hourly_row["Category"]
+    )
+    return {
+        "Symbol": symbol,
+        "Alignment": label,
+        "Group": group,
+        "Daily": daily_row["Category"],
+        "Hourly": hourly_row["Category"],
+        "Daily Trend": daily_row.get("Price Trend", "n/a"),
+        "Hourly Trend": hourly_row.get("Price Trend", "n/a"),
+        "Daily Long %": daily_row.get("Long %", np.nan),
+        "Daily Short %": daily_row.get("Short %", np.nan),
+        "Hourly Long %": hourly_row.get("Long %", np.nan),
+        "Hourly Short %": hourly_row.get("Short %", np.nan),
+        "Daily Edge %": daily_row.get("Edge %", np.nan),
+        "Hourly Edge %": hourly_row.get("Edge %", np.nan),
+        "Daily State": daily_row.get("Signal State", "WAIT"),
+        "Hourly State": hourly_row.get("Signal State", "WAIT"),
+        "Daily Last Bar": daily_row.get("Last Bar (Pacific)", "n/a"),
+        "Hourly Last Bar": hourly_row.get("Last Bar (Pacific)", "n/a"),
+        "Daily Price": daily_row.get("Last Price", "n/a"),
+        "Hourly Price": hourly_row.get("Last Price", "n/a"),
+    }
+
+
+with tab_alignment:
+    st.subheader(f"{asset_class} — Daily / Hourly Signal Alignment")
+    st.caption(
+        "Compares the same Buy Favored, Sell Favored, Buy Watch and Sell Watch "
+        "classifications used by the chart and Favorites scanner. Daily provides "
+        "context; Hourly provides a separate, faster signal. Rule-based scores "
+        "are not calibrated win probabilities."
+    )
+    mtf_symbols = st.multiselect(
+        "Symbols to compare", options=sorted(current_universe),
+        default=sorted(current_universe),
+        key=f"mtf_symbols_{asset_class}",
+    )
+    mtf_cfg_sig = repr((
+        asset_class, tuple(sorted(mtf_symbols)),
+        tuple(sorted((k, repr(v)) for k, v in cfg.items())),
+    ))
+    mtf_key = f"mtf_alignment_results_{asset_class}"
+
+    if st.button(
+        "Scan Daily + Hourly Alignment",
+        type="primary", use_container_width=True,
+        key=f"mtf_run_{asset_class}",
+    ):
+        rows, errors, insufficient = [], [], []
+        progress = st.progress(0)
+        status = st.empty()
+        for idx, mtf_symbol in enumerate(mtf_symbols):
+            status.caption(f"Comparing {mtf_symbol} — Daily and Hourly")
+            try:
+                result = scan_multitimeframe_alignment(mtf_symbol, cfg)
+                if result is None:
+                    insufficient.append(mtf_symbol)
+                else:
+                    rows.append(result)
+            except Exception as exc:
+                errors.append(f"{mtf_symbol}: {exc}")
+            progress.progress((idx + 1) / max(1, len(mtf_symbols)))
+        progress.empty()
+        status.empty()
+        st.session_state[mtf_key] = {
+            "signature": mtf_cfg_sig,
+            "rows": rows,
+            "errors": errors,
+            "insufficient": insufficient,
+            "timestamp": pd.Timestamp.now(tz=PACIFIC).strftime("%Y-%m-%d %H:%M:%S %Z"),
+        }
+
+    mtf_saved = st.session_state.get(mtf_key)
+    if mtf_saved is None:
+        st.info("Select symbols and click Scan to compare their Daily and Hourly signals.")
+    elif mtf_saved["signature"] != mtf_cfg_sig:
+        st.warning("Symbols or settings changed. Scan again to refresh the comparison.")
+    else:
+        mtf_df = pd.DataFrame(mtf_saved["rows"])
+        groups = (
+            ("Bullish", "🟢 Bullish aligned"),
+            ("Bearish", "🔴 Bearish aligned"),
+            ("Conflicting", "🟠 Conflicting"),
+            ("Unconfirmed", "⚪ Not aligned / WAIT"),
+        )
+        st.caption(
+            f"Last scan: {mtf_saved['timestamp']} · "
+            f"{len(mtf_df)} comparable symbols · "
+            f"{len(mtf_saved['insufficient'])} lacking sufficient data · "
+            f"{len(mtf_saved['errors'])} errors"
+        )
+        metrics = st.columns(4)
+        for col, (group, label) in zip(metrics, groups):
+            count = int(mtf_df["Group"].eq(group).sum()) if not mtf_df.empty else 0
+            col.metric(label, count)
+
+        if mtf_df.empty:
+            st.info("No symbols had sufficient Daily and Hourly data.")
+        else:
+            # Sort aligned candidates by the weaker of the two probability edges.
+            mtf_df["_Joint Edge"] = mtf_df[["Daily Edge %", "Hourly Edge %"]].min(axis=1)
+            mtf_tabs = st.tabs([label for _, label in groups] + ["All symbols"])
+            for group_idx, (group, label) in enumerate(groups):
+                with mtf_tabs[group_idx]:
+                    subset = mtf_df.loc[mtf_df["Group"] == group].copy()
+                    if subset.empty:
+                        st.info(f"No {label} symbols in this scan.")
+                    else:
+                        subset = subset.sort_values(
+                            ["_Joint Edge", "Symbol"], ascending=[False, True]
+                        ).drop(columns=["_Joint Edge"])
+                        st.dataframe(subset.drop(columns=["Group"]), hide_index=True,
+                                     use_container_width=True)
+                        st.download_button(
+                            f"Download {group} CSV",
+                            data=subset.to_csv(index=False).encode("utf-8"),
+                            file_name=f"stock_wizard_mtf_{asset_class.lower()}_{group.lower()}.csv",
+                            mime="text/csv",
+                            key=f"mtf_csv_{asset_class}_{group}",
+                        )
+            with mtf_tabs[4]:
+                complete = mtf_df.sort_values(
+                    ["Group", "_Joint Edge", "Symbol"],
+                    ascending=[True, False, True],
+                ).drop(columns=["_Joint Edge"])
+                st.dataframe(complete, use_container_width=True, hide_index=True)
+                st.download_button(
+                    "Download all comparisons CSV",
+                    data=complete.to_csv(index=False).encode("utf-8"),
+                    file_name=f"stock_wizard_mtf_{asset_class.lower()}_all.csv",
+                    mime="text/csv",
+                    key=f"mtf_csv_{asset_class}_all",
+                )
+        if mtf_saved["insufficient"]:
+            with st.expander(f"Insufficient data ({len(mtf_saved['insufficient'])})"):
+                st.write(", ".join(mtf_saved["insufficient"]))
+        if mtf_saved["errors"]:
+            with st.expander(f"Scan errors ({len(mtf_saved['errors'])})"):
+                st.code("\n".join(mtf_saved["errors"]))
+        st.caption(
+            "Bullish/bearish alignment means the two directional categories agree; "
+            "Watch and WAIT are not confirmed trade entries. Check price action, "
+            "stop placement, spread and position sizing before trading."
+        )
 
 # =========================
 # Confirmed trade-action scanner — uses the same engine as chart and existing scanner.
