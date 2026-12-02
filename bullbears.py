@@ -3336,6 +3336,62 @@ def classify_multitimeframe_alignment(daily_category: str, hourly_category: str)
     return "WAIT — no directional edge", "Unconfirmed"
 
 
+def _read_side(read: str):
+    if read in ("BUY / Long favored", "BUY Watch"):
+        return "buy"
+    if read in ("SELL / Short favored", "SELL Watch"):
+        return "sell"
+    return None
+
+
+def _side_run_start(symbol: str, time_cfg: dict, side: str, max_back: int):
+    """First bar of the current run where this chart has read `side` (buy/sell).
+
+    Steps back one bar at a time, re-reading the chart as it looked then (the
+    indicators only use past bars, so they're computed once). Returns
+    (timestamp, close at that bar, capped), capped=True when the run is longer
+    than max_back bars.
+    """
+    data = fetch_market_ohlc(symbol, time_cfg["period"], time_cfg["interval"])
+    if data.empty:
+        return None
+    df = prepare_indicators(data, time_cfg, symbol)
+    min_bars = max(60, time_cfg["trend_lookback"] // 2)
+    start = len(df) - 1
+    for n in range(len(df), max(min_bars, len(df) - max_back) - 1, -1):
+        sub = df.iloc[:n]
+        _, slope, _ = regression_line(sub["Close"], time_cfg["trend_lookback"])
+        read = probability_trade_read(classify_trade(symbol, sub, slope, time_cfg))["Read"]
+        if _read_side(read) != side:
+            break
+        start = n - 1
+    else:
+        return df.index[start], safe_float(df["Close"].iloc[start]), True
+    return df.index[start], safe_float(df["Close"].iloc[start]), False
+
+
+def alignment_start(symbol: str, daily_cfg: dict, hourly_cfg: dict, side: str):
+    """When the Daily and Hourly charts last began agreeing on `side`: the later
+    of the two runs' first bars. Daily runs are traced back up to 60 bars,
+    Hourly up to 2 days of bars."""
+    per_day = {"5m": 288, "15m": 96, "30m": 48, "60m": 24, "1h": 24}.get(str(hourly_cfg.get("interval")), 96)
+    d = _side_run_start(symbol, daily_cfg, side, 60)
+    h = _side_run_start(symbol, hourly_cfg, side, 2 * per_day)
+    if d is None or h is None:
+        return None
+    d_time, h_time = pd.Timestamp(d[0]), pd.Timestamp(h[0])
+    if d_time.tzinfo is None:
+        d_time = d_time.tz_localize(PACIFIC)
+    later_is_hourly = h_time >= d_time.tz_convert(h_time.tz)
+    when = h_time if later_is_hourly else d_time
+    capped = h[2] if later_is_hourly else d[2]
+    # Price when they began agreeing: the Hourly close at (or just after) that time.
+    hourly = fetch_market_ohlc(symbol, hourly_cfg["period"], hourly_cfg["interval"])
+    after = hourly.loc[hourly.index >= when.tz_convert(hourly.index.tz)] if not hourly.empty else hourly
+    price = safe_float(after["Close"].iloc[0]) if len(after) else h[1]
+    return when, price, capped
+
+
 def scan_multitimeframe_alignment(symbol: str, settings: dict) -> dict | None:
     """Use one independent chart-probability scan per timeframe for each symbol."""
     daily_cfg = _chart_timeframe_config(settings, "Daily")
@@ -3375,6 +3431,23 @@ def scan_multitimeframe_alignment(symbol: str, settings: dict) -> dict | None:
     label, group = classify_multitimeframe_alignment(
         daily_row["Category"], hourly_row["Category"]
     )
+
+    # When the two charts began agreeing, and the move since then.
+    since_fields = {"Aligned Since": "—", "Move Since Aligned": "—"}
+    if group in ("Bullish", "Bearish"):
+        try:
+            started = alignment_start(symbol, daily_cfg, hourly_cfg, "buy" if group == "Bullish" else "sell")
+        except Exception:
+            started = None
+        if started is not None:
+            when, start_price, capped = started
+            when_text = pd.Timestamp(when).tz_convert(PACIFIC).strftime("%a %d %b %H:%M")
+            since_fields["Aligned Since"] = ("before " if capped else "") + when_text
+            last_price = safe_float(_trade_level_numbers(hourly_row.get("Last Price", ""))[0]) if _trade_level_numbers(hourly_row.get("Last Price", "")) else np.nan
+            if np.isfinite(start_price) and np.isfinite(last_price):
+                move = (last_price - start_price) * (1 if group == "Bullish" else -1) / pip_size(symbol)
+                unit = "pips" if "=X" in symbol.upper() else "cents"
+                since_fields["Move Since Aligned"] = f"{move:+.1f} {unit}"
 
     # Use the existing Hourly chart trade plan as an indicative execution plan.
     # No new target prices or stops are invented by this scanner.
@@ -3455,6 +3528,7 @@ def scan_multitimeframe_alignment(symbol: str, settings: dict) -> dict | None:
         "Hourly Last Bar": hourly_row.get("Last Bar (Pacific)", "n/a"),
         "Daily Price": daily_row.get("Last Price", "n/a"),
         "Hourly Price": hourly_row.get("Last Price", "n/a"),
+        **since_fields,
     }
 
 
@@ -3572,7 +3646,8 @@ with tab_alignment:
                 "all trade levels are estimates."
             )
             aligned_columns = [
-                "Symbol", "Side", "Daily", "Hourly", "Suggested Entry",
+                "Symbol", "Side", "Daily", "Hourly", "Aligned Since",
+                "Move Since Aligned", "Suggested Entry",
                 "Entry Zone", "Target Price", "Target Pips",
                 "Target Pips Range", "Stop Price", "Risk Pips",
                 "Risk:Reward", "Plan Status", "Alignment",
