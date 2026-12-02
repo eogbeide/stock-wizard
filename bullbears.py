@@ -3466,6 +3466,36 @@ with tab_alignment:
         "bias; Hourly provides suggested entry/target/stop levels for aligned symbols. "
         "Watch signals are NOT confirmed entries. Scores are not calibrated probabilities."
     )
+    with st.expander("📧 Email alerts — new MTF alignments", expanded=False):
+        st.write(
+            "Send emails when a symbol newly enters a bullish or bearish alignment. "
+            "By default, both Daily and Hourly must be Favored (Watch is excluded). "
+            "The first successful scan establishes a baseline without sending old signals."
+        )
+        st.caption(
+            "Configure SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASSWORD, "
+            "ALERT_EMAIL_TO, and ALERT_DB_PATH in your hosting environment. "
+            "For automatic notifications, schedule the separate "
+            "stock_wizard_alert_worker.py process; Streamlit page refresh is not a scheduler."
+        )
+        if st.button("Check email alignments now", key="mtf_email_check_now"):
+            try:
+                from stock_wizard_alert_worker import run_scan
+                with st.spinner("Checking all configured markets for new alignments..."):
+                    alert_stats = run_scan()
+                st.success(
+                    f"Alert check complete: {alert_stats['sent']} email(s) sent, "
+                    f"{alert_stats['unchanged']} unchanged, "
+                    f"{alert_stats['baseline']} baselined, "
+                    f"{alert_stats['errors']} errors."
+                )
+            except Exception as alert_error:
+                st.error(f"Alert scan error: {alert_error}")
+        st.caption(
+            "Settings and duplicate suppression are shared by the manual check and "
+            "the scheduled worker only if both processes use the same persistent database."
+        )
+
     mtf_symbols = st.multiselect(
         "Symbols to compare", options=sorted(current_universe),
         default=sorted(current_universe),
