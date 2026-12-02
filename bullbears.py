@@ -3353,6 +3353,17 @@ def _pips_or_dollars(symbol: str, pips: float, unit: bool = True) -> str:
     return f"{'+' if dollars >= 0 else '−'}${abs(dollars):,.2f}"
 
 
+def _vs_entry(symbol: str, price_text: str, entry: float) -> str:
+    """How far the price now is above or below the suggested entry."""
+    nums = _trade_level_numbers(price_text)
+    if not nums or not np.isfinite(entry):
+        return "—"
+    gap = (nums[0] - entry) / pip_size(symbol)
+    if abs(_pips_or_dollars_value(symbol, gap)) < 1e-9:
+        return "at entry"
+    return _pips_or_dollars(symbol, abs(gap), unit=True).lstrip("+") + (" above" if gap > 0 else " below")
+
+
 def _read_side(read: str):
     if read in ("BUY / Long favored", "BUY Watch"):
         return "buy"
@@ -3516,6 +3527,7 @@ def scan_multitimeframe_alignment(symbol: str, settings: dict) -> dict | None:
         "Risk Pips": np.nan,
         "Risk:Reward": "—",
         "Plan Status": "Not aligned",
+        "Vs Entry": "—",
     }
     if group in ("Bullish", "Bearish"):
         direction = "Long" if group == "Bullish" else "Short"
@@ -3542,6 +3554,7 @@ def scan_multitimeframe_alignment(symbol: str, settings: dict) -> dict | None:
             plan_fields.update({
                 "Side": "BUY" if direction == "Long" else "SELL",
                 "Suggested Entry": fmt_price(symbol, levels["midpoint"]),
+                "Vs Entry": _vs_entry(symbol, hourly_row.get("Last Price", ""), levels["midpoint"]),
                 "Entry Zone": hourly_row.get("Entry Zone", "—"),
                 "Target Price": hourly_row.get("Target", "—"),
                 "Target Pips": _pips_or_dollars_value(symbol, reward) if valid else np.nan,
@@ -3709,7 +3722,7 @@ with tab_alignment:
             # "All signal details" and the CSV.
             aligned_columns = [
                 "Symbol", "Side", "Aligned Since (Pacific)", "Both Favored (Pacific)",
-                "Suggested Entry", "Price Now", "Move Since Aligned",
+                "Suggested Entry", "Price Now", "Move Since Aligned", "Vs Entry",
                 "Entry Zone", "Target Price", "Target Pips",
                 "Stop Price", "Risk Pips", "Risk:Reward",
                 "Daily", "Hourly", "Plan Status",
@@ -3764,6 +3777,10 @@ with tab_alignment:
                                 ),
                                 "Price Now": st.column_config.TextColumn(
                                     "Price Now", help="Latest price, including the candle still forming.",
+                                ),
+                                "Vs Entry": st.column_config.TextColumn(
+                                    "Vs Entry",
+                                    help="Price now against the Suggested Entry: how far above or below it the price is.",
                                 ),
                                 "Move Since Aligned": st.column_config.TextColumn(
                                     "Move Since Aligned",
