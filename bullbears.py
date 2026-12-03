@@ -3297,6 +3297,9 @@ def scan_probability_favorites(symbol: str, scan_cfg: dict) -> dict | None:
         "ADX": safe_float(trade.get("ADX")),
         "S/R Reversal": safe_float(trade.get("S/R Reversal")),
         "NTD": safe_float(trade.get("NTD")),
+        "Price Slope": safe_float(slope),
+        # The panel's NTD trend line, as the chart draws it.
+        "NTD Slope": safe_float(regression_line(data["NTD"], min(scan_cfg["trend_lookback"], max(5, len(data) // 2)))[1]),
     }
 
 
@@ -3461,17 +3464,22 @@ def alignment_start(symbol: str, daily_cfg: dict, hourly_cfg: dict, side: str):
 
 
 def alert_grade(symbol: str, side: str, daily_row: dict, hourly_row: dict) -> str:
-    """Forex only, as the email alerts: how many of three signals back the trade.
-    Daily ADX >= 25, Hourly S/R Reversal and Hourly NTD on the trade's side of 0.0.
+    """Forex only, as the email alerts. Strong: at least 2 of Daily ADX >= 25,
+    Hourly S/R Reversal and Hourly NTD on the trade's side of 0.0. Lines: the price
+    and NTD trend lines, Daily and Hourly, all four sloping the trade's way.
     Backtest (2-hour charts, 31 pairs, Apr 2024 - Dec 2026, the alerts' limit
-    orders): 2-3 signals +11.3 pips a trade (55% in profit), 0-1 about +8.0 (48%)."""
+    orders): Best (both) +20.5 pips a trade, 65% in profit; Good (one) about +8.5,
+    51%; Standard +7.7, 47%."""
     if "=X" not in symbol.upper():
         return "—"
     sg = 1 if side == "Bullish" else -1
     adx = safe_float(daily_row.get("ADX"))
     n = int(adx >= 25) + int(sg * safe_float(hourly_row.get("S/R Reversal")) > 0) \
         + int(sg * safe_float(hourly_row.get("NTD")) > 0)
-    return f"⭐⭐ Strong ({n}/3)" if n >= 2 else f"Standard ({n}/3)"
+    lines = sum(sg * safe_float(row.get(k)) > 0 for row in (daily_row, hourly_row) for k in ("Price Slope", "NTD Slope"))
+    strong, four = n >= 2, lines == 4
+    name = "⭐⭐⭐ Best" if strong and four else "⭐ Good" if strong or four else "Standard"
+    return f"{name} ({n}/3 · lines {lines}/4)"
 
 
 def scan_multitimeframe_alignment(symbol: str, settings: dict) -> dict | None:
@@ -3789,11 +3797,12 @@ with tab_alignment:
                             config = {
                                 "Grade": st.column_config.TextColumn(
                                     "Grade",
-                                    help="Forex only: how many of 3 signals back the trade: Daily ADX at least 25, "
-                                         "Hourly S/R Reversal and Hourly NTD on the trade's side of 0.0 (below 0 for a SELL). "
-                                         "Backtest on 2-hour charts: Strong (2-3) +11.3 pips a trade, 55% in profit; "
-                                         "Standard (0-1) about +8.0, 48%. Matches the email alerts when the Hourly "
-                                         "chart is 90d / 2h.",
+                                    help="Forex only. Signals (x/3): Daily ADX at least 25, Hourly S/R Reversal and "
+                                         "Hourly NTD on the trade's side of 0.0 (below 0 for a SELL); 2 or 3 = Strong. "
+                                         "Lines (x/4): the price and NTD trend lines, Daily and Hourly, sloping the trade's way. "
+                                         "Best = Strong and 4/4 lines: +20.5 pips a trade, 65% in profit (2-hour backtest); "
+                                         "Good = one of the two, about +8.5, 51%; Standard +7.7, 47%. "
+                                         "Matches the email alerts when the Hourly chart is 90d / 2h.",
                                 ),
                                 "Aligned Since (Pacific)": st.column_config.TextColumn(
                                     "Aligned Since (Pacific)",
