@@ -3768,14 +3768,15 @@ with tab_alignment:
                 "all trade levels are estimates."
             )
             # Decision order: what and when, entry vs. now, then the plan;
-            # the chart reads last. Alignment label and target range stay in
+            # the chart reads last. Alignment label, target range and the
+            # Aligned Since columns (Watch counts; not the email timing) stay in
             # "All signal details" and the CSV.
             aligned_columns = [
                 "Symbol", "Side", "Grade", "Both Favored (Pacific)",
                 "Best Entry (30 EMA)", "Price Now", "Vs Best Entry", "Move Since Both Favored",
                 "Suggested Entry", "Entry Zone", "Target Price", "Target Pips",
                 "Stop Price", "Risk Pips", "Risk:Reward",
-                "Daily", "Hourly", "Aligned Since (Pacific)", "Move Since Aligned", "Plan Status",
+                "Daily", "Hourly", "Plan Status",
             ]
             other_columns = [
                 "Symbol", "Price Now", "Daily", "Hourly", "Alignment",
