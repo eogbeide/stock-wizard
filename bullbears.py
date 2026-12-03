@@ -3537,19 +3537,19 @@ def scan_multitimeframe_alignment(symbol: str, settings: dict) -> dict | None:
             since_fields["Aligned Since (Pacific)"] = ("before " if capped else "") + fmt(when)
             if favored is None:
                 since_fields["Both Favored (Pacific)"] = "not yet"
-                since_fields["Move Since Both Favored"] = "not now"
-            elif favored[0] == "since":
-                since_fields["Both Favored (Pacific)"] = "since " + fmt(favored[1])
-                # The move from the close of the candle where both turned Favored.
+            else:
+                # The move from the close of the candle where both turned Favored
+                # (for "last ...", the start of that last stretch).
                 hourly = fetch_market_ohlc(symbol, hourly_cfg["period"], hourly_cfg["interval"])
                 at = hourly.loc[hourly.index >= pd.Timestamp(favored[1]).tz_convert(hourly.index.tz)] if not hourly.empty else hourly
                 lp = _trade_level_numbers(hourly_row.get("Last Price", ""))
                 if len(at) and lp:
                     fav_move = (lp[0] - safe_float(at["Close"].iloc[0])) * (1 if group == "Bullish" else -1) / pip_size(symbol)
                     since_fields["Move Since Both Favored"] = "just turned" if len(at) <= 1 else _pips_or_dollars(symbol, fav_move)
-            else:
+            if favored is not None and favored[0] == "since":
+                since_fields["Both Favored (Pacific)"] = "since " + fmt(favored[1])
+            elif favored is not None:
                 start, end = pd.Timestamp(favored[1]).tz_convert(PACIFIC), pd.Timestamp(favored[2]).tz_convert(PACIFIC)
-                since_fields["Move Since Both Favored"] = "not now"
                 since_fields["Both Favored (Pacific)"] = "last " + fmt(start) + (
                     "" if end == start else "–" + (end.strftime("%H:%M") if end.date() == start.date() else fmt(end)))
             last_price = safe_float(_trade_level_numbers(hourly_row.get("Last Price", ""))[0]) if _trade_level_numbers(hourly_row.get("Last Price", "")) else np.nan
@@ -3844,8 +3844,9 @@ with tab_alignment:
                                 "Move Since Both Favored": st.column_config.TextColumn(
                                     "Move Since Both Favored",
                                     help=f"Price now against the close of the candle where both charts turned Favored ({unit}, "
-                                         "positive = in the trade's favour). Only the pairs still aligned are listed, so "
-                                         "this looks better than buying there was on average.",
+                                         "positive = in the trade's favour); for 'last', from the start of that stretch. "
+                                         "'—' = both have not been Favored together yet. Only the pairs still aligned are "
+                                         "listed, so this looks better than buying there was on average.",
                                 ),
                                 "Suggested Entry": st.column_config.TextColumn(
                                     "Suggested Entry",
