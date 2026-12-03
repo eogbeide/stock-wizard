@@ -383,11 +383,18 @@ def ensure_pacific_index(df_or_series):
 @st.cache_data(ttl=120, show_spinner=False)
 def fetch_market_ohlc(symbol: str, period: str = "5d", interval: str = "15m") -> pd.DataFrame:
     """Fetch real trading bars only. Do not forward-fill weekend/closure gaps."""
-    df = yf.download(symbol, period=period, interval=interval, progress=False, auto_adjust=False)
+    two_hour = interval == "2h"   # Yahoo has no 2-hour bars: pair up 1-hour bars on even UTC hours
+    df = yf.download(symbol, period=period, interval="60m" if two_hour else interval, progress=False, auto_adjust=False)
     df = flatten_yf_columns(df, ticker=symbol)
     needed = ["Open", "High", "Low", "Close"]
     if df.empty or any(c not in df.columns for c in needed):
         return pd.DataFrame(columns=needed + ["Volume"])
+    if two_hour:
+        df.index = pd.DatetimeIndex(df.index).tz_convert("UTC")
+        agg = {"Open": "first", "High": "max", "Low": "min", "Close": "last"}
+        if "Volume" in df.columns:
+            agg["Volume"] = "sum"
+        df = df[list(agg)].resample("2h").agg(agg).dropna(subset=needed)
     cols = needed + (["Volume"] if "Volume" in df.columns else [])
     out = df[cols].apply(pd.to_numeric, errors="coerce")
     out = out.dropna(subset=needed)
@@ -1669,8 +1676,8 @@ st.sidebar.markdown(
 # We store the selected market, symbol, periods, and interval in both
 # session_state and URL query parameters so choices persist across refreshes.
 ASSET_OPTIONS = ["Forex", "Stocks"]
-PERIOD_OPTIONS = ["1d", "2d", "5d", "7d", "10d", "30d"]
-INTERVAL_OPTIONS = ["5m", "15m", "30m", "60m"]
+PERIOD_OPTIONS = ["1d", "2d", "5d", "7d", "10d", "30d", "90d"]   # 90d: 60m or 2h only (Yahoo keeps 60 days of shorter bars)
+INTERVAL_OPTIONS = ["5m", "15m", "30m", "60m", "2h"]   # 2h: 1-hour bars paired up, as the Forex email alerts
 DAILY_PERIOD_OPTIONS = ["3mo", "6mo", "1y", "2y", "5y"]
 DEFAULT_ASSET_CLASS = "Forex"
 DEFAULT_SYMBOL_BY_ASSET = {"Forex": "EURUSD=X", "Stocks": "SPY"}
@@ -3433,7 +3440,7 @@ def alignment_start(symbol: str, daily_cfg: dict, hourly_cfg: dict, side: str):
     """When the Daily and Hourly charts last began agreeing on `side`: the later
     of the two runs' first bars. Daily runs are traced back up to 60 bars,
     Hourly up to 2 days of bars."""
-    per_day = {"5m": 288, "15m": 96, "30m": 48, "60m": 24, "1h": 24}.get(str(hourly_cfg.get("interval")), 96)
+    per_day = {"5m": 288, "15m": 96, "30m": 48, "60m": 24, "1h": 24, "2h": 12}.get(str(hourly_cfg.get("interval")), 96)
     d = _side_run_start(symbol, daily_cfg, side, 60)
     h = _side_run_start(symbol, hourly_cfg, side, 2 * per_day)
     if d is None or h is None:
@@ -3456,15 +3463,15 @@ def alignment_start(symbol: str, daily_cfg: dict, hourly_cfg: dict, side: str):
 def alert_grade(symbol: str, side: str, daily_row: dict, hourly_row: dict) -> str:
     """Forex only, as the email alerts: how many of three signals back the trade.
     Daily ADX >= 25, Hourly S/R Reversal and Hourly NTD on the trade's side of 0.0.
-    Backtest (1-hour charts, 31 pairs, Mar 2024 - Dec 2026, the alerts' limit
-    orders): 2-3 signals +10.4 pips a trade (52% in profit), 1 signal +7.0, none +3.3."""
+    Backtest (2-hour charts, 31 pairs, Apr 2024 - Dec 2026, the alerts' limit
+    orders): 2-3 signals +11.3 pips a trade (55% in profit), 0-1 about +8.0 (48%)."""
     if "=X" not in symbol.upper():
         return "—"
     sg = 1 if side == "Bullish" else -1
     adx = safe_float(daily_row.get("ADX"))
     n = int(adx >= 25) + int(sg * safe_float(hourly_row.get("S/R Reversal")) > 0) \
         + int(sg * safe_float(hourly_row.get("NTD")) > 0)
-    return f"⭐⭐ Strong ({n}/3)" if n >= 2 else f"⭐ Good ({n}/3)" if n else "Standard (0/3)"
+    return f"⭐⭐ Strong ({n}/3)" if n >= 2 else f"Standard ({n}/3)"
 
 
 def scan_multitimeframe_alignment(symbol: str, settings: dict) -> dict | None:
@@ -3630,13 +3637,14 @@ with tab_alignment:
     with st.expander("📧 Email alerts — new MTF alignments", expanded=False):
         st.write(
             "Emails are sent automatically by the Stock Wizard server when a symbol newly "
-            "turns Buy Favored (or Sell Favored) on both the Daily and the 1-hour chart. "
-            "The email gives a limit order at the 1-hour 30 EMA, good for 8 hourly candles, "
+            "turns Buy Favored (or Sell Favored) on both the Daily and the intraday chart: "
+            "2-hour candles for Forex, 1-hour for Stocks. The email gives a limit order at "
+            "that chart's 30 EMA, good for the next 8 candles, "
             "then tells you when it fills, when to cancel it, and when to close "
             "(target reached, stop hit, or the charts stop agreeing). "
             "Forex is checked every 15 minutes on weekdays, Stocks while the US market is open; "
             "at most 8 new-setup emails a day. To see the same charts here, set Hourly chart "
-            "period to 30d and Hourly bar interval to 60m."
+            "period to 90d and Hourly bar interval to 2h for Forex (30d and 60m for Stocks)."
         )
         if st.button("Check email alignments now", key="mtf_email_check_now"):
             try:
@@ -3783,8 +3791,9 @@ with tab_alignment:
                                     "Grade",
                                     help="Forex only: how many of 3 signals back the trade: Daily ADX at least 25, "
                                          "Hourly S/R Reversal and Hourly NTD on the trade's side of 0.0 (below 0 for a SELL). "
-                                         "Backtest on 1-hour charts: Strong (2-3) +10.4 pips a trade, Good (1) +7.0, "
-                                         "Standard (0) +3.3. Matches the email alerts when the Hourly chart is 60m.",
+                                         "Backtest on 2-hour charts: Strong (2-3) +11.3 pips a trade, 55% in profit; "
+                                         "Standard (0-1) about +8.0, 48%. Matches the email alerts when the Hourly "
+                                         "chart is 90d / 2h.",
                                 ),
                                 "Aligned Since (Pacific)": st.column_config.TextColumn(
                                     "Aligned Since (Pacific)",
