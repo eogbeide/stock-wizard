@@ -3298,6 +3298,7 @@ def scan_probability_favorites(symbol: str, scan_cfg: dict) -> dict | None:
         "S/R Reversal": safe_float(trade.get("S/R Reversal")),
         "NTD": safe_float(trade.get("NTD")),
         "Price Slope": safe_float(slope),
+        "EMA30": safe_float(data["EMA30"].iloc[-1]),
         # The panel's NTD trend line, as the chart draws it.
         "NTD Slope": safe_float(regression_line(data["NTD"], min(scan_cfg["trend_lookback"], max(5, len(data) // 2)))[1]),
     }
@@ -3523,7 +3524,8 @@ def scan_multitimeframe_alignment(symbol: str, settings: dict) -> dict | None:
     )
 
     # When the two charts began agreeing, and the move since then.
-    since_fields = {"Aligned Since (Pacific)": "—", "Both Favored (Pacific)": "—", "Move Since Aligned": "—"}
+    since_fields = {"Aligned Since (Pacific)": "—", "Both Favored (Pacific)": "—", "Move Since Aligned": "—",
+                    "Move Since Both Favored": "—"}
     if group in ("Bullish", "Bearish"):
         try:
             started = alignment_start(symbol, daily_cfg, hourly_cfg, "buy" if group == "Bullish" else "sell")
@@ -3535,10 +3537,19 @@ def scan_multitimeframe_alignment(symbol: str, settings: dict) -> dict | None:
             since_fields["Aligned Since (Pacific)"] = ("before " if capped else "") + fmt(when)
             if favored is None:
                 since_fields["Both Favored (Pacific)"] = "not yet"
+                since_fields["Move Since Both Favored"] = "not now"
             elif favored[0] == "since":
                 since_fields["Both Favored (Pacific)"] = "since " + fmt(favored[1])
+                # The move from the close of the candle where both turned Favored.
+                hourly = fetch_market_ohlc(symbol, hourly_cfg["period"], hourly_cfg["interval"])
+                at = hourly.loc[hourly.index >= pd.Timestamp(favored[1]).tz_convert(hourly.index.tz)] if not hourly.empty else hourly
+                lp = _trade_level_numbers(hourly_row.get("Last Price", ""))
+                if len(at) and lp:
+                    fav_move = (lp[0] - safe_float(at["Close"].iloc[0])) * (1 if group == "Bullish" else -1) / pip_size(symbol)
+                    since_fields["Move Since Both Favored"] = "just turned" if len(at) <= 1 else _pips_or_dollars(symbol, fav_move)
             else:
                 start, end = pd.Timestamp(favored[1]).tz_convert(PACIFIC), pd.Timestamp(favored[2]).tz_convert(PACIFIC)
+                since_fields["Move Since Both Favored"] = "not now"
                 since_fields["Both Favored (Pacific)"] = "last " + fmt(start) + (
                     "" if end == start else "–" + (end.strftime("%H:%M") if end.date() == start.date() else fmt(end)))
             last_price = safe_float(_trade_level_numbers(hourly_row.get("Last Price", ""))[0]) if _trade_level_numbers(hourly_row.get("Last Price", "")) else np.nan
@@ -3561,6 +3572,8 @@ def scan_multitimeframe_alignment(symbol: str, settings: dict) -> dict | None:
         "Plan Status": "Not aligned",
         "Vs Entry": "—",
         "Grade": "—",
+        "Best Entry (30 EMA)": "—",
+        "Vs Best Entry": "—",
     }
     if group in ("Bullish", "Bearish"):
         direction = "Long" if group == "Bullish" else "Short"
@@ -3587,6 +3600,8 @@ def scan_multitimeframe_alignment(symbol: str, settings: dict) -> dict | None:
             plan_fields.update({
                 "Side": "BUY" if direction == "Long" else "SELL",
                 "Grade": alert_grade(symbol, group, daily_row, hourly_row),
+                "Best Entry (30 EMA)": fmt_price(symbol, hourly_row.get("EMA30")),
+                "Vs Best Entry": _vs_entry(symbol, hourly_row.get("Last Price", ""), safe_float(hourly_row.get("EMA30"))),
                 "Suggested Entry": fmt_price(symbol, levels["midpoint"]),
                 "Vs Entry": _vs_entry(symbol, hourly_row.get("Last Price", ""), levels["midpoint"]),
                 "Entry Zone": hourly_row.get("Entry Zone", "—"),
@@ -3756,11 +3771,11 @@ with tab_alignment:
             # the chart reads last. Alignment label and target range stay in
             # "All signal details" and the CSV.
             aligned_columns = [
-                "Symbol", "Side", "Grade", "Aligned Since (Pacific)", "Both Favored (Pacific)",
-                "Suggested Entry", "Price Now", "Move Since Aligned", "Vs Entry",
-                "Entry Zone", "Target Price", "Target Pips",
+                "Symbol", "Side", "Grade", "Both Favored (Pacific)",
+                "Best Entry (30 EMA)", "Price Now", "Vs Best Entry", "Move Since Both Favored",
+                "Suggested Entry", "Entry Zone", "Target Price", "Target Pips",
                 "Stop Price", "Risk Pips", "Risk:Reward",
-                "Daily", "Hourly", "Plan Status",
+                "Daily", "Hourly", "Aligned Since (Pacific)", "Move Since Aligned", "Plan Status",
             ]
             other_columns = [
                 "Symbol", "Price Now", "Daily", "Hourly", "Alignment",
@@ -3811,13 +3826,31 @@ with tab_alignment:
                                 ),
                                 "Both Favored (Pacific)": st.column_config.TextColumn(
                                     "Both Favored (Pacific)",
-                                    help="'since': both charts are Favored now, from that time. "
-                                         "'last': when both were last Favored together. The email alerts use this.",
+                                    help="The timing that matters, as the email alerts. 'since': both charts are Favored "
+                                         "now, from that time (a new setup). 'last': when both were last Favored together; "
+                                         "'not yet': never together in this alignment. Neither emails now.",
+                                ),
+                                "Best Entry (30 EMA)": st.column_config.TextColumn(
+                                    "Best Entry (30 EMA)",
+                                    help="The email alerts' limit order: the Hourly 30 EMA. The entry with the most pips a "
+                                         "trade in testing (2-hour: +9.7 pips, 52% in profit); entering at the price when "
+                                         "both charts turned Favored lost about 2.7 pips a trade.",
+                                ),
+                                "Vs Best Entry": st.column_config.TextColumn(
+                                    "Vs Best Entry",
+                                    help="Price now against the Best Entry. A BUY limit fills if the price falls back to it; "
+                                         "a SELL limit if it rises back to it.",
+                                ),
+                                "Move Since Both Favored": st.column_config.TextColumn(
+                                    "Move Since Both Favored",
+                                    help=f"Price now against the close of the candle where both charts turned Favored ({unit}, "
+                                         "positive = in the trade's favour). Only the pairs still aligned are listed, so "
+                                         "this looks better than buying there was on average.",
                                 ),
                                 "Suggested Entry": st.column_config.TextColumn(
                                     "Suggested Entry",
-                                    help="Midpoint of the Hourly entry zone (between the 30 EMA and the price). "
-                                         "The email alerts use a limit at the 30 EMA instead.",
+                                    help="Midpoint of the Hourly entry zone (between the 30 EMA and the price). Fills more "
+                                         "often than the Best Entry but averaged fewer pips a trade (2-hour: +6.7, 47% in profit).",
                                 ),
                                 "Price Now": st.column_config.TextColumn(
                                     "Price Now", help="Latest price, including the candle still forming.",
@@ -3852,7 +3885,7 @@ with tab_alignment:
                                 return "color: #dc2626; font-weight: 600"
                             return ""
                         table = subset[visible_columns]
-                        tone_cols = [c for c in ("Side", "Move Since Aligned") if c in table.columns]
+                        tone_cols = [c for c in ("Side", "Move Since Both Favored", "Move Since Aligned") if c in table.columns]
                         try:
                             shown = table.style.map(_tone, subset=tone_cols) if tone_cols else table
                         except AttributeError:  # pandas < 2.1
