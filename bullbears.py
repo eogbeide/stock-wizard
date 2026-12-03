@@ -3651,7 +3651,7 @@ with tab_alignment:
             "then tells you when it fills, when to cancel it, and when to close "
             "(target reached, stop hit, or the charts stop agreeing). "
             "Forex is checked every 15 minutes on weekdays, Stocks while the US market is open; "
-            "at most 8 new-setup emails a day. To see the same charts here, set Hourly chart "
+            "at most 12 new-setup emails a day (⭐⭐⭐ Best setups always go). To see the same charts here, set Hourly chart "
             "period to 90d and Hourly bar interval to 2h for Forex (30d and 60m for Stocks)."
         )
         if st.button("Check email alignments now", key="mtf_email_check_now"):
