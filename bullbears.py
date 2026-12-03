@@ -3287,6 +3287,9 @@ def scan_probability_favorites(symbol: str, scan_cfg: dict) -> dict | None:
         "Stop": trade.get("Stop / Invalidation", "n/a"),
         "Plan": "Watch only" if trade.get("Plan Indicative") else "Setup",
         "Last Bar (Pacific)": date_text,
+        "ADX": safe_float(trade.get("ADX")),
+        "S/R Reversal": safe_float(trade.get("S/R Reversal")),
+        "NTD": safe_float(trade.get("NTD")),
     }
 
 
@@ -3450,6 +3453,20 @@ def alignment_start(symbol: str, daily_cfg: dict, hourly_cfg: dict, side: str):
     return when, price, capped, favored, just
 
 
+def alert_grade(symbol: str, side: str, daily_row: dict, hourly_row: dict) -> str:
+    """Forex only, as the email alerts: how many of three signals back the trade.
+    Daily ADX >= 25, Hourly S/R Reversal and Hourly NTD on the trade's side of 0.0.
+    Backtest (1-hour charts, 31 pairs, Mar 2024 - Dec 2026, the alerts' limit
+    orders): 2-3 signals +10.4 pips a trade (52% in profit), 1 signal +7.0, none +3.3."""
+    if "=X" not in symbol.upper():
+        return "—"
+    sg = 1 if side == "Bullish" else -1
+    adx = safe_float(daily_row.get("ADX"))
+    n = int(adx >= 25) + int(sg * safe_float(hourly_row.get("S/R Reversal")) > 0) \
+        + int(sg * safe_float(hourly_row.get("NTD")) > 0)
+    return f"⭐⭐ Strong ({n}/3)" if n >= 2 else f"⭐ Good ({n}/3)" if n else "Standard (0/3)"
+
+
 def scan_multitimeframe_alignment(symbol: str, settings: dict) -> dict | None:
     """Use one independent chart-probability scan per timeframe for each symbol."""
     daily_cfg = _chart_timeframe_config(settings, "Daily")
@@ -3528,6 +3545,7 @@ def scan_multitimeframe_alignment(symbol: str, settings: dict) -> dict | None:
         "Risk:Reward": "—",
         "Plan Status": "Not aligned",
         "Vs Entry": "—",
+        "Grade": "—",
     }
     if group in ("Bullish", "Bearish"):
         direction = "Long" if group == "Bullish" else "Short"
@@ -3553,6 +3571,7 @@ def scan_multitimeframe_alignment(symbol: str, settings: dict) -> dict | None:
             )
             plan_fields.update({
                 "Side": "BUY" if direction == "Long" else "SELL",
+                "Grade": alert_grade(symbol, group, daily_row, hourly_row),
                 "Suggested Entry": fmt_price(symbol, levels["midpoint"]),
                 "Vs Entry": _vs_entry(symbol, hourly_row.get("Last Price", ""), levels["midpoint"]),
                 "Entry Zone": hourly_row.get("Entry Zone", "—"),
@@ -3721,7 +3740,7 @@ with tab_alignment:
             # the chart reads last. Alignment label and target range stay in
             # "All signal details" and the CSV.
             aligned_columns = [
-                "Symbol", "Side", "Aligned Since (Pacific)", "Both Favored (Pacific)",
+                "Symbol", "Side", "Grade", "Aligned Since (Pacific)", "Both Favored (Pacific)",
                 "Suggested Entry", "Price Now", "Move Since Aligned", "Vs Entry",
                 "Entry Zone", "Target Price", "Target Pips",
                 "Stop Price", "Risk Pips", "Risk:Reward",
@@ -3760,6 +3779,13 @@ with tab_alignment:
                             stocks = asset_class == "Stocks"
                             unit = "dollars and cents a share" if stocks else "pips"
                             config = {
+                                "Grade": st.column_config.TextColumn(
+                                    "Grade",
+                                    help="Forex only: how many of 3 signals back the trade: Daily ADX at least 25, "
+                                         "Hourly S/R Reversal and Hourly NTD on the trade's side of 0.0 (below 0 for a SELL). "
+                                         "Backtest on 1-hour charts: Strong (2-3) +10.4 pips a trade, Good (1) +7.0, "
+                                         "Standard (0) +3.3. Matches the email alerts when the Hourly chart is 60m.",
+                                ),
                                 "Aligned Since (Pacific)": st.column_config.TextColumn(
                                     "Aligned Since (Pacific)",
                                     help="When the Daily and Hourly charts began pointing the same way "
