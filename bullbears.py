@@ -3524,7 +3524,7 @@ def scan_multitimeframe_alignment(symbol: str, settings: dict) -> dict | None:
     )
 
     # When the two charts began agreeing, and the move since then.
-    since_fields = {"Aligned Since (Pacific)": "—", "Both Favored (Pacific)": "—", "Move Since Aligned": "—",
+    since_fields = {"Aligned Since (Pacific)": "—", "Aligned Price": "—", "Both Favored (Pacific)": "—", "Move Since Aligned": "—",
                     "Move Since Both Favored": "—"}
     if group in ("Bullish", "Bearish"):
         try:
@@ -3535,6 +3535,7 @@ def scan_multitimeframe_alignment(symbol: str, settings: dict) -> dict | None:
             when, start_price, capped, favored, just = started
             fmt = lambda t: pd.Timestamp(t).tz_convert(PACIFIC).strftime("%a %d %b %H:%M")
             since_fields["Aligned Since (Pacific)"] = ("before " if capped else "") + fmt(when)
+            since_fields["Aligned Price"] = fmt_price(symbol, start_price)
             if favored is None:
                 since_fields["Both Favored (Pacific)"] = "not yet"
             else:
@@ -3778,6 +3779,10 @@ with tab_alignment:
                 "Stop Price", "Risk Pips", "Risk:Reward",
                 "Daily", "Hourly", "Plan Status",
             ]
+            # The main view: just when it aligned, that price, the price now and the move.
+            simple_columns = [
+                "Symbol", "Side", "Aligned Since (Pacific)", "Aligned Price", "Price Now", "Move Since Aligned",
+            ]
             other_columns = [
                 "Symbol", "Price Now", "Daily", "Hourly", "Alignment",
                 "Daily Trend", "Hourly Trend", "Daily Edge %", "Hourly Edge %",
@@ -3896,12 +3901,41 @@ with tab_alignment:
                             config["Symbol"] = st.column_config.TextColumn("Symbol", pinned=True)
                         except TypeError:  # older Streamlit without pinned columns
                             pass
-                        st.dataframe(
-                            shown,
-                            hide_index=True,
-                            use_container_width=True,
-                            column_config=config,
-                        )
+                        if group in ("Bullish", "Bearish"):
+                            simple = subset[simple_columns]
+                            try:
+                                simple_shown = simple.style.map(_tone, subset=["Side", "Move Since Aligned"])
+                            except AttributeError:  # pandas < 2.1
+                                simple_shown = simple.style.applymap(_tone, subset=["Side", "Move Since Aligned"])
+                            st.dataframe(
+                                simple_shown,
+                                hide_index=True,
+                                use_container_width=True,
+                                column_config={
+                                    "Symbol": config.get("Symbol", "Symbol"),
+                                    "Aligned Since (Pacific)": st.column_config.TextColumn(
+                                        "Aligned (Pacific)",
+                                        help="When the Daily and Hourly charts began pointing this way.",
+                                    ),
+                                    "Aligned Price": st.column_config.TextColumn(
+                                        "Aligned Price", help="The price when they aligned.",
+                                    ),
+                                    "Price Now": st.column_config.TextColumn("Price Now"),
+                                    "Move Since Aligned": st.column_config.TextColumn(
+                                        "$" if stocks else "Pips",
+                                        help="Price now against the aligned price, positive = in the trade's favour.",
+                                    ),
+                                },
+                            )
+                            with st.expander("More details: grade, best entry, target and stop"):
+                                st.dataframe(shown, hide_index=True, use_container_width=True, column_config=config)
+                        else:
+                            st.dataframe(
+                                shown,
+                                hide_index=True,
+                                use_container_width=True,
+                                column_config=config,
+                            )
                         st.download_button(
                             f"Download {heading} CSV",
                             data=subset.drop(columns=["_Joint Edge"]).to_csv(index=False).encode("utf-8"),
