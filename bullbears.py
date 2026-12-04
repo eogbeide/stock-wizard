@@ -3982,7 +3982,7 @@ def render_stretch_tables(week: pd.DataFrame, word: str, daily: bool, stocks: bo
         st.markdown(f"**📅 {title or word} this week — {len(t)}** ({on_now} on now; newest first)")
         st.caption("Measured from the price when it began (the open of a candle still forming; the price at the "
                    "week's open for those already on then). How the alert trades did: see the Trades tab.")
-        show(t, ["Symbol", "Side"] + read + ["Since", "Price Then", "Status", "At End", "Price Now", "Now",
+        show(t, ["Symbol", "Side"] + read + ["Since", "Price Then", "Status", "Price Now", "Now",
                                              "Target Price", "Target", "Target Reached"])
         return
     # Only what began after this week's open: those are the actionable ones.
