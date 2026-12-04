@@ -3524,7 +3524,7 @@ def scan_multitimeframe_alignment(symbol: str, settings: dict) -> dict | None:
     )
 
     # When the two charts began agreeing, and the move since then.
-    since_fields = {"Aligned Since (Pacific)": "—", "_Aligned At": pd.NaT, "Aligned Price": "—", "Target From Aligned": "—", "Both Favored (Pacific)": "—", "Move Since Aligned": "—",
+    since_fields = {"Aligned Since (Pacific)": "—", "_Aligned At": pd.NaT, "Aligned Price": "—", "Target From Aligned": "—", "Target Reached (Pacific)": "—", "Both Favored (Pacific)": "—", "Move Since Aligned": "—",
                     "Move Since Both Favored": "—"}
     if group in ("Bullish", "Bearish"):
         try:
@@ -3541,6 +3541,13 @@ def scan_multitimeframe_alignment(symbol: str, settings: dict) -> dict | None:
             if tg and np.isfinite(start_price):
                 since_fields["Target From Aligned"] = _pips_or_dollars(
                     symbol, (tg[0] - start_price) * (1 if group == "Bullish" else -1) / pip_size(symbol))
+                # First candle since the alignment that touched today's target.
+                bars = fetch_market_ohlc(symbol, hourly_cfg["period"], hourly_cfg["interval"])
+                if not bars.empty:
+                    since = bars.loc[bars.index >= pd.Timestamp(when).tz_convert(bars.index.tz)]
+                    hit = since["High"] >= tg[0] if group == "Bullish" else since["Low"] <= tg[0]
+                    since_fields["Target Reached (Pacific)"] = (
+                        "Yes · " + fmt(since.index[int(hit.to_numpy().argmax())]) if hit.any() else "Not yet")
             if favored is None:
                 since_fields["Both Favored (Pacific)"] = "not yet"
             else:
@@ -3790,7 +3797,7 @@ with tab_alignment:
             # The main view: just when it aligned, that price, the price now and the move.
             simple_columns = [
                 "Symbol", "Side", "Aligned Since (Pacific)", "Aligned Price", "Price Now", "Move Since Aligned",
-                "Target Price", "Target From Aligned",
+                "Target Price", "Target Reached (Pacific)", "Target From Aligned",
             ]
             other_columns = [
                 "Symbol", "Price Now", "Daily", "Hourly", "Alignment",
@@ -3939,6 +3946,11 @@ with tab_alignment:
                                     ),
                                     "Target Price": st.column_config.TextColumn(
                                         "Target Price", help="The Hourly chart's target (the email alerts use the same).",
+                                    ),
+                                    "Target Reached (Pacific)": st.column_config.TextColumn(
+                                        "Target Reached (Pacific)",
+                                        help="Whether the price has touched the Target Price since it aligned, and the "
+                                             "first candle that did. The chart's target can move as new candles come in.",
                                     ),
                                     "Target From Aligned": st.column_config.TextColumn(
                                         "Target $" if stocks else "Target Pips",
