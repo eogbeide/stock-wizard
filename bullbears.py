@@ -3938,7 +3938,7 @@ def render_stretch_tables(week: pd.DataFrame, word: str, daily: bool, stocks: bo
         on = pd.isna(e["end"])
         rows.append({
             "Symbol": s, "Side": "BUY" if sg > 0 else "SELL", "Read": e["state"],
-            "Since": ("before " if e["before"] else "") + when(e["start"]),
+            "Since": ("already on at the week's open (checked from " + when(e["start"]) + ")") if e["before"] else when(e["start"]),
             "Price Then": fmt_price(s, e["then"]),
             "Ended": "still on" if on else when(e["end"]),
             "At End": "—" if on else unit(e["at_end"], e["then"]),
@@ -3955,7 +3955,7 @@ def render_stretch_tables(week: pd.DataFrame, word: str, daily: bool, stocks: bo
     since_label = f"{word} (Pacific)" if not daily else word
     config = {
         "Since": st.column_config.TextColumn(since_label, help=f"When it began ({'candle start' if not daily else 'the day'}); "
-                                                         "'before' = it began before the chart's data starts."),
+                                                         "'already on at the week's open' = it began before this week; the time is the first candle checked."),
         "Price Then": st.column_config.TextColumn("Price Then", help="The close of the candle where it began."),
         "Ended": st.column_config.TextColumn("Ended", help="When it stopped (a break under an hour doesn't count), or 'still on'."),
         "At End": st.column_config.TextColumn(f"{money} at End", help="The price when it ended against the price then."),
