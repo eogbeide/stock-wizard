@@ -3938,7 +3938,7 @@ def render_stretch_tables(week: pd.DataFrame, word: str, daily: bool, stocks: bo
         on = pd.isna(e["end"])
         rows.append({
             "Symbol": s, "Side": "BUY" if sg > 0 else "SELL", "Read": e["state"],
-            "Since": ("already on at the week's open (checked from " + when(e["start"]) + ")") if e["before"] else when(e["start"]),
+            "Since": when(e["start"]),
             "Price Then": fmt_price(s, e["then"]),
             "Ended": "still on" if on else when(e["end"]),
             "At End": "—" if on else unit(e["at_end"], e["then"]),
@@ -3947,7 +3947,7 @@ def render_stretch_tables(week: pd.DataFrame, word: str, daily: bool, stocks: bo
             "Target Price": fmt_price(s, e["target"]) if np.isfinite(e["target"]) else "—",
             "Target": unit(e["target"], e["then"]) if np.isfinite(e["target"]) else "—",
             "Target Reached": ("—" if not np.isfinite(e["target"]) else "Not yet" if pd.isna(e["reached"]) else when(e["reached"])),
-            "_on": on, "_now": sg * (e["now"] - e["then"]) / pip_size(s),
+            "_on": on, "_old": bool(e["before"]), "_now": sg * (e["now"] - e["then"]) / pip_size(s),
             "_end": sg * (e["at_end"] - e["then"]) / pip_size(s) if not on else np.nan,
             "_hit": pd.notna(e["reached"]), "_tgt": bool(np.isfinite(e["target"])),
         })
@@ -3973,10 +3973,13 @@ def render_stretch_tables(week: pd.DataFrame, word: str, daily: bool, stocks: bo
         st.dataframe(styled, hide_index=True, use_container_width=True, column_config=config)
 
     read = ["Read"] if show_read else []
-    now_rows = t[t["_on"]]
-    st.markdown(f"**🆕 {title or word} now — {len(now_rows)}** (newest first)")
+    # Only what began after this week's open: those are the actionable ones.
+    now_rows, old = t[t["_on"] & ~t["_old"]], int((t["_on"] & t["_old"]).sum())
+    st.markdown(f"**🆕 {title or word} now — {len(now_rows)}** (began after the week's open; newest first)")
+    if old:
+        st.caption(f"{old} more were already on when the week opened and are left out (their start is last week).")
     if now_rows.empty:
-        st.caption("None right now.")
+        st.caption("None since the week opened.")
     else:
         show(now_rows, ["Symbol", "Side"] + read + ["Since", "Price Then", "Price Now", "Now", "Target Price", "Target", "Target Reached"])
     st.caption("How the alert trades did, week by week: see the Trades tab.")
