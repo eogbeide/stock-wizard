@@ -3524,7 +3524,8 @@ def scan_multitimeframe_alignment(symbol: str, settings: dict) -> dict | None:
     )
 
     # When the two charts began agreeing, and the move since then.
-    since_fields = {"Aligned Since (Pacific)": "—", "_Aligned At": pd.NaT, "Aligned Price": "—", "Target From Aligned": "—", "Target Reached (Pacific)": "—", "Both Favored (Pacific)": "—", "Move Since Aligned": "—",
+    since_fields = {"Aligned Since (Pacific)": "—", "_Aligned At": pd.NaT, "Aligned Price": "—", "Target From Aligned": "—", "Target Reached (Pacific)": "—",
+                    "Reached At (Pacific)": "—", "_Reached At": pd.NaT, "Both Favored (Pacific)": "—", "Move Since Aligned": "—",
                     "Move Since Both Favored": "—"}
     if group in ("Bullish", "Bearish"):
         try:
@@ -3548,6 +3549,10 @@ def scan_multitimeframe_alignment(symbol: str, settings: dict) -> dict | None:
                     hit = since["High"] >= tg[0] if group == "Bullish" else since["Low"] <= tg[0]
                     since_fields["Target Reached (Pacific)"] = (
                         "Yes · " + fmt(since.index[int(hit.to_numpy().argmax())]) if hit.any() else "Not yet")
+                    if hit.any():
+                        reached_at = since.index[int(hit.to_numpy().argmax())]
+                        since_fields["Reached At (Pacific)"] = fmt(reached_at)
+                        since_fields["_Reached At"] = pd.Timestamp(reached_at).tz_convert("UTC")
             if favored is None:
                 since_fields["Both Favored (Pacific)"] = "not yet"
             else:
@@ -3797,7 +3802,11 @@ with tab_alignment:
             # The main view: just when it aligned, that price, the price now and the move.
             simple_columns = [
                 "Symbol", "Side", "Aligned Since (Pacific)", "Aligned Price", "Price Now", "Move Since Aligned",
-                "Target Price", "Target Reached (Pacific)", "Target From Aligned",
+                "Target Price", "Target From Aligned",
+            ]
+            reached_columns = [
+                "Symbol", "Side", "Aligned Since (Pacific)", "Aligned Price", "Target Price",
+                "Reached At (Pacific)", "Target From Aligned", "Price Now",
             ]
             other_columns = [
                 "Symbol", "Price Now", "Daily", "Hourly", "Alignment",
@@ -3921,16 +3930,8 @@ with tab_alignment:
                         except TypeError:  # older Streamlit without pinned columns
                             pass
                         if group in ("Bullish", "Bearish"):
-                            simple = subset[simple_columns]
-                            try:
-                                simple_shown = simple.style.map(_tone, subset=["Side", "Move Since Aligned"])
-                            except AttributeError:  # pandas < 2.1
-                                simple_shown = simple.style.applymap(_tone, subset=["Side", "Move Since Aligned"])
-                            st.dataframe(
-                                simple_shown,
-                                hide_index=True,
-                                use_container_width=True,
-                                column_config={
+                            reached = subset["Reached At (Pacific)"].ne("—")
+                            simple_config = {
                                     "Symbol": config.get("Symbol", "Symbol"),
                                     "Aligned Since (Pacific)": st.column_config.TextColumn(
                                         "Aligned (Pacific)",
@@ -3957,8 +3958,37 @@ with tab_alignment:
                                         help="Target against the aligned price, the same start as the Pips column. "
                                              "Pips above the target pips = past the target.",
                                     ),
-                                },
-                            )
+                            }
+
+                            def _simple_table(frame, cols, extra=None):
+                                tone = [c for c in ("Side", "Move Since Aligned", "Target From Aligned") if c in cols]
+                                try:
+                                    styled = frame[cols].style.map(_tone, subset=tone)
+                                except AttributeError:  # pandas < 2.1
+                                    styled = frame[cols].style.applymap(_tone, subset=tone)
+                                st.dataframe(styled, hide_index=True, use_container_width=True,
+                                             column_config={**simple_config, **(extra or {})})
+
+                            open_rows = subset.loc[~reached]
+                            st.markdown(f"**⏳ Target not reached yet — {len(open_rows)}**")
+                            if open_rows.empty:
+                                st.caption("None: every symbol here has reached its target.")
+                            else:
+                                _simple_table(open_rows, simple_columns)
+                            hit_rows = subset.loc[reached].sort_values("_Reached At", ascending=False)
+                            st.markdown(f"**🎯 Target reached — {len(hit_rows)}**")
+                            if hit_rows.empty:
+                                st.caption("None yet.")
+                            else:
+                                _simple_table(hit_rows, reached_columns, {
+                                    "Reached At (Pacific)": st.column_config.TextColumn(
+                                        "Reached At (Pacific)", help="The first candle since it aligned that touched the target.",
+                                    ),
+                                    "Target From Aligned": st.column_config.TextColumn(
+                                        "$ at Target" if stocks else "Pips at Target",
+                                        help="What closing at the target made, from the aligned price.",
+                                    ),
+                                })
                             with st.expander("More details: grade, best entry, target and stop"):
                                 st.dataframe(shown, hide_index=True, use_container_width=True, column_config=config)
                         else:
@@ -3970,7 +4000,7 @@ with tab_alignment:
                             )
                         st.download_button(
                             f"Download {heading} CSV",
-                            data=subset.drop(columns=["_Joint Edge", "_Aligned At"], errors="ignore").to_csv(index=False).encode("utf-8"),
+                            data=subset.drop(columns=["_Joint Edge", "_Aligned At", "_Reached At"], errors="ignore").to_csv(index=False).encode("utf-8"),
                             file_name=(
                                 f"stock_wizard_mtf_{asset_class.lower()}_"
                                 f"{group.lower()}.csv"
@@ -3982,7 +4012,7 @@ with tab_alignment:
                 complete = mtf_df.sort_values(
                     ["Group", "_Joint Edge", "Symbol"],
                     ascending=[True, False, True],
-                ).drop(columns=["_Joint Edge", "_Aligned At"], errors="ignore")
+                ).drop(columns=["_Joint Edge", "_Aligned At", "_Reached At"], errors="ignore")
                 st.dataframe(complete, use_container_width=True, hide_index=True)
                 st.download_button(
                     "Download all comparisons CSV",
