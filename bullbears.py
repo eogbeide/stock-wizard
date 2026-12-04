@@ -3825,7 +3825,7 @@ def chart_read_history(symbol: str, time_cfg: dict, since: pd.Timestamp) -> pd.D
         for t in [t for t in store if t < start]:
             del store[t]
     h = pd.DataFrame(rows, columns=["t", "read", "target"]).set_index("t")
-    return h.join(df[["Close", "High", "Low"]])
+    return h.join(df[["Open", "Close", "High", "Low"]])
 
 
 def _smooth(state: pd.Series, gap: pd.Timedelta) -> pd.Series:
@@ -3861,7 +3861,10 @@ def _stretches(h: pd.DataFrame, state: pd.Series, symbol: str, side_of, gap: pd.
             j += 1
         if vals[i] is not None:
             sg = side_of(vals[i])
-            then = safe_float(h["Close"].iloc[i])
+            # The price it is measured from: the close of the candle where it began; the open
+            # of that candle while it is still forming (its close is just the price now); and
+            # for one already on when the week opened, the price at the open.
+            then = safe_float(h["Open"].iloc[i] if i == 0 or i == len(vals) - 1 else h["Close"].iloc[i])
             ended = j + 1 < len(vals)
             tgt = safe_float(h["target"].iloc[i])
             if not (np.isfinite(tgt) and sg * (tgt - then) > pip_size(symbol) / 2):
@@ -3918,7 +3921,7 @@ def _stretch_tone(v):
 
 
 def render_stretch_tables(week: pd.DataFrame, word: str, daily: bool, stocks: bool, show_read: bool = False,
-                          title: str | None = None) -> None:
+                          title: str | None = None, full_week: bool = False) -> None:
     """Two tables for one group: the stretches on now (newest first), then every
     stretch of the week with how it did, newest first, so new ones join the top."""
     if daily:   # daily candles are dated by their UTC day
@@ -3938,7 +3941,8 @@ def render_stretch_tables(week: pd.DataFrame, word: str, daily: bool, stocks: bo
         on = pd.isna(e["end"])
         rows.append({
             "Symbol": s, "Side": "BUY" if sg > 0 else "SELL", "Read": e["state"],
-            "Since": when(e["start"]),
+            "Since": ("on at the week's open · " if e["before"] else "") + when(e["start"]),
+            "Status": "on now" if on else "ended " + when(e["end"]),
             "Price Then": fmt_price(s, e["then"]),
             "Ended": "still on" if on else when(e["end"]),
             "At End": "—" if on else unit(e["at_end"], e["then"]),
@@ -3973,6 +3977,14 @@ def render_stretch_tables(week: pd.DataFrame, word: str, daily: bool, stocks: bo
         st.dataframe(styled, hide_index=True, use_container_width=True, column_config=config)
 
     read = ["Read"] if show_read else []
+    if full_week:   # every one of the week: on now or ended, including those on at the open
+        on_now = int(t["_on"].sum())
+        st.markdown(f"**📅 {title or word} this week — {len(t)}** ({on_now} on now; newest first)")
+        st.caption("Measured from the price when it began (the open of a candle still forming; the price at the "
+                   "week's open for those already on then). How the alert trades did: see the Trades tab.")
+        show(t, ["Symbol", "Side"] + read + ["Since", "Price Then", "Status", "At End", "Price Now", "Now",
+                                             "Target Price", "Target", "Target Reached"])
+        return
     # Only what began after this week's open: those are the actionable ones.
     now_rows, old = t[t["_on"] & ~t["_old"]], int((t["_on"] & t["_old"]).sum())
     st.markdown(f"**🆕 {title or word} now — {len(now_rows)}** (began after the week's open; newest first)")
@@ -4560,7 +4572,7 @@ def render_single_chart(timeframe: str) -> None:
                 states = ["Buy Watch", "Sell Watch"] if g == "Watch" else [g]
                 mine = week[week["state"].isin(states)] if not week.empty else week
                 render_stretch_tables(mine, "Since", daily=timeframe == "Daily", stocks=stocks_h, show_read=g == "Watch",
-                                      title=label.split(" ", 1)[1])
+                                      title=label.split(" ", 1)[1], full_week=timeframe == "Daily")
 
 
 with tab_daily:
