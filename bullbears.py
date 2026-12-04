@@ -3181,7 +3181,7 @@ try:
     st_autorefresh(interval=MTF_REFRESH_SECONDS * 1000, key="mtf_autorefresh")
 except ImportError:
     pass
-tab_alignment, tab_hourly, tab_daily, tab_chart = st.tabs(["MTF Alignment", "Hourly", "Daily", "Trading Chart"])
+tab_alignment, tab_daily, tab_chart = st.tabs(["MTF Alignment", "Daily", "Trading Chart"])
 
 
 def _chart_timeframe_config(base_cfg: dict, timeframe: str) -> dict:
@@ -4502,9 +4502,6 @@ def render_single_chart(timeframe: str) -> None:
                 render_stretch_tables(mine, "Since", daily=timeframe == "Daily", stocks=stocks_h, show_read=g == "Watch",
                                       title=label.split(" ", 1)[1])
 
-
-with tab_hourly:
-    render_single_chart("Hourly")
 
 with tab_daily:
     render_single_chart("Daily")
