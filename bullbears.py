@@ -3173,7 +3173,15 @@ def render_tradingview_style_chart(symbol: str, df: pd.DataFrame, timeframe: str
     plt.close(fig)
 
 
-tab_chart, tab_alignment = st.tabs(["Trading Chart", "MTF Alignment"])
+# MTF Alignment is the first (default) tab; the page reloads every 2 minutes and the
+# alignment scan reruns itself when its results are older than MTF_REFRESH_SECONDS.
+MTF_REFRESH_SECONDS = 120
+try:
+    from streamlit_autorefresh import st_autorefresh
+    st_autorefresh(interval=MTF_REFRESH_SECONDS * 1000, key="mtf_autorefresh")
+except ImportError:
+    pass
+tab_alignment, tab_chart = st.tabs(["MTF Alignment", "Trading Chart"])
 
 
 def _chart_timeframe_config(base_cfg: dict, timeframe: str) -> dict:
@@ -3493,6 +3501,107 @@ def _ago(ts) -> str:
     return f"({mins // 1440} d {mins % 1440 // 60} h ago)"
 
 
+@st.cache_data(ttl=110, show_spinner=False)
+def fetch_mtf_history(market: str) -> dict:
+    """Every alignment of the last 7 days, recorded by the Stock Wizard server."""
+    import requests
+    r = requests.get("https://stock-wizard.onrender.com/api/mtf/history",
+                     params={"market": market, "days": 7}, timeout=90)
+    r.raise_for_status()
+    return r.json()
+
+
+@st.cache_data(ttl=110, show_spinner=False)
+def _latest_prices(symbols: tuple) -> dict:
+    out = {}
+    for s in symbols:
+        d = fetch_market_ohlc(s, "5d", "15m")
+        if not d.empty:
+            out[s] = safe_float(d["Close"].iloc[-1])
+    return out
+
+
+def render_mtf_history(market: str) -> None:
+    """Alignments stay listed after they end, to see how they did over time."""
+    st.markdown("#### 📜 Every alignment, last 7 days")
+    try:
+        with st.spinner("Loading the history from the Stock Wizard server (up to a minute if it was asleep)..."):
+            data = fetch_mtf_history(market)
+    except Exception as err:
+        st.warning(f"Couldn't load the history from the Stock Wizard server: {err}")
+        return
+    items = data.get("items") or []
+    tf = data.get("timeframe", "intraday")
+    st.caption(f"Recorded by the Stock Wizard server (Daily + {tf} charts, the same as the email alerts; Watch counts as "
+               "aligned) every 15 minutes while it's awake. Alignments stay here after they end. Times are candle starts, Pacific.")
+    if not items:
+        st.info("Nothing recorded yet. The server records every alignment from now on.")
+        return
+    prices = _latest_prices(tuple(sorted({i["symbol"] for i in items})))
+    fmt = lambda t: pd.Timestamp(t).tz_convert(PACIFIC).strftime("%a %d %b %H:%M")
+    rows = []
+    for i in items:
+        s, sg = i["symbol"], (1 if i["side"] == "Bullish" else -1)
+        unit = lambda diff: _pips_or_dollars(s, sg * diff / pip_size(s))
+        now = prices.get(s, safe_float(i.get("last_price")))
+        tgt = i.get("target")
+        rows.append({
+            "Symbol": s,
+            "Side": "BUY" if sg > 0 else "SELL",
+            "Aligned (Pacific)": ("before recording · first seen " if i.get("before_start") else "")
+                                 + fmt(i["aligned_at"]) + " " + _ago(i["aligned_at"]),
+            "Aligned Price": fmt_price(s, i["aligned_price"]),
+            "Status": "Still aligned" if i["status"] == "aligned" else
+                      f"Ended {fmt(i['ended_at'])} {_ago(i['ended_at'])}",
+            "Pips at End": unit(i["ended_price"] - i["aligned_price"]) if i.get("ended_price") is not None else "—",
+            "Price Now": fmt_price(s, now) if np.isfinite(now) else "—",
+            "Pips Now": unit(now - i["aligned_price"]) if np.isfinite(now) else "—",
+            "Target Price": fmt_price(s, tgt) if tgt is not None else "—",
+            "Target Reached (Pacific)": (f"Yes · {fmt(i['target_at'])} {_ago(i['target_at'])}" if i.get("target_at")
+                                         else "Not yet" if tgt is not None else "—"),
+            "_pips": sg * (now - i["aligned_price"]) / pip_size(s) if np.isfinite(now) else np.nan,
+            "_known": not i.get("before_start"),
+            "_hit": bool(i.get("target_at")), "_has_target": tgt is not None,
+            "_ended": i["status"] != "aligned",
+        })
+    table = pd.DataFrame(rows)
+    known = table[table["_known"]]
+    base = known if len(known) else table
+    if len(base):
+        hit = base["_hit"].sum(); with_target = base["_has_target"].sum()
+        st.markdown(
+            f"**{len(base)} alignments** · still aligned {int((~base['_ended']).sum())} · ended {int(base['_ended'].sum())} · "
+            f"target reached {int(hit)} of {int(with_target)}"
+            + (f" ({100 * hit / with_target:.0f}%)" if with_target else "")
+            + f" · in profit now {100 * (base['_pips'] > 0).mean():.0f}% · average now "
+            + _pips_or_dollars(market == "Stocks" and "STOCK" or "FX=X", base["_pips"].mean())
+            + ("" if len(known) else " (all were already aligned when recording started)")
+        )
+    shown = table.drop(columns=[c for c in table.columns if c.startswith("_")])
+
+    def _tone(v):
+        t = str(v).strip()
+        if t == "BUY" or (t.startswith("+") and t not in ("+0.0 pips", "+$0.00")):
+            return "color: #16a34a; font-weight: 600"
+        if t == "SELL" or t.startswith(("−", "-")):
+            return "color: #dc2626; font-weight: 600"
+        return ""
+    cols = ["Side", "Pips at End", "Pips Now"]
+    try:
+        styled = shown.style.map(_tone, subset=cols)
+    except AttributeError:  # pandas < 2.1
+        styled = shown.style.applymap(_tone, subset=cols)
+    st.dataframe(styled, hide_index=True, use_container_width=True, column_config={
+        "Status": st.column_config.TextColumn("Status", help="Still aligned, or when the charts stopped pointing the same way."),
+        "Pips at End": st.column_config.TextColumn("$ at End" if market == "Stocks" else "Pips at End",
+                                                   help="Price when the alignment ended against the aligned price."),
+        "Pips Now": st.column_config.TextColumn("$ Now" if market == "Stocks" else "Pips Now",
+                                                help="Price now against the aligned price, positive = in the trade's favour."),
+        "Target Reached (Pacific)": st.column_config.TextColumn(
+            "Target Reached (Pacific)", help="First candle since it aligned that touched the target noted then."),
+    })
+
+
 def scan_multitimeframe_alignment(symbol: str, settings: dict) -> dict | None:
     """Use one independent chart-probability scan per timeframe for each symbol."""
     daily_cfg = _chart_timeframe_config(settings, "Daily")
@@ -3555,7 +3664,7 @@ def scan_multitimeframe_alignment(symbol: str, settings: dict) -> dict | None:
                 # First candle since the alignment that touched today's target.
                 bars = fetch_market_ohlc(symbol, hourly_cfg["period"], hourly_cfg["interval"])
                 if not bars.empty:
-                    since = bars.loc[bars.index >= pd.Timestamp(when).tz_convert(bars.index.tz)]
+                    since = bars.loc[bars.index > pd.Timestamp(when).tz_convert(bars.index.tz)]   # from the next candle
                     hit = since["High"] >= tg[0] if group == "Bullish" else since["Low"] <= tg[0]
                     since_fields["Target Reached (Pacific)"] = (
                         "Yes · " + fmt(since.index[int(hit.to_numpy().argmax())]) if hit.any() else "Not yet")
@@ -3734,11 +3843,14 @@ with tab_alignment:
     ))
     mtf_key = f"mtf_alignment_results_{asset_class}"
 
+    mtf_prev = st.session_state.get(mtf_key)
+    mtf_due = (mtf_prev is None or mtf_prev.get("signature") != mtf_cfg_sig
+               or time.time() - mtf_prev.get("at", 0) >= MTF_REFRESH_SECONDS - 10)
     if st.button(
-        "Scan Daily + Hourly Alignment",
+        "Scan Daily + Hourly Alignment now",
         type="primary", use_container_width=True,
         key=f"mtf_run_{asset_class}",
-    ):
+    ) or mtf_due:
         rows, errors, insufficient = [], [], []
         progress = st.progress(0)
         status = st.empty()
@@ -3761,6 +3873,7 @@ with tab_alignment:
             "errors": errors,
             "insufficient": insufficient,
             "timestamp": pd.Timestamp.now(tz=PACIFIC).strftime("%Y-%m-%d %H:%M:%S %Z"),
+            "at": time.time(),
         }
 
     mtf_saved = st.session_state.get(mtf_key)
@@ -3831,7 +3944,9 @@ with tab_alignment:
             category_tabs = st.tabs([
                 f"{label} ({int(mtf_df['Group'].eq(group).sum())})"
                 for group, label, _ in mtf_sections
-            ])
+            ] + ["📜 History (7 days)"])
+            with category_tabs[-1]:
+                render_mtf_history(asset_class)
             for category_tab, (group, heading, empty_message) in zip(category_tabs, mtf_sections):
                 with category_tab:
                     subset = mtf_df.loc[mtf_df["Group"].eq(group)].copy()
