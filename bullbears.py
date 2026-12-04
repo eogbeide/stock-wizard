@@ -3666,6 +3666,51 @@ def scan_hourly_only(symbol: str, settings: dict, timeframe: str = "Hourly") -> 
     return row
 
 
+KEEP_ENDED_SECONDS = 2 * 3600   # an alignment that ends stays listed this long, to see how it does
+
+
+def _remember_ended(market: str, before: list | None, after: list) -> None:
+    """Keeps the last row of each alignment that ended between two scans (this
+    browser session), and forgets it when it re-aligns the same way or after
+    KEEP_ENDED_SECONDS."""
+    kept = st.session_state.setdefault(f"mtf_kept_{market}", {})
+    now = pd.Timestamp.now(tz=PACIFIC)
+    group_now = {r["Symbol"]: r["Group"] for r in after}
+    for r in before or []:
+        if r["Group"] in ("Bullish", "Bearish") and group_now.get(r["Symbol"]) != r["Group"]:
+            kept[(r["Symbol"], r["Group"])] = {"row": dict(r), "ended": now}
+    for key in list(kept):
+        if group_now.get(key[0]) == key[1] or (now - kept[key]["ended"]).total_seconds() > KEEP_ENDED_SECONDS:
+            del kept[key]
+
+
+def _ended_rows(market: str, group: str, current: pd.DataFrame) -> pd.DataFrame:
+    """Kept rows for this group, with the price and pips brought up to date."""
+    kept = st.session_state.get(f"mtf_kept_{market}", {})
+    now_by = current.set_index("Symbol") if not current.empty else pd.DataFrame()
+    fmt = lambda t: pd.Timestamp(t).tz_convert(PACIFIC).strftime("%a %d %b %H:%M")
+    out = []
+    for (sym, g), k in kept.items():
+        if g != group:
+            continue
+        r = dict(k["row"])
+        sg = 1 if g == "Bullish" else -1
+        state = now_by.loc[sym, "Group"] if sym in now_by.index else "no data"
+        r["Status"] = f"Ended {k['ended'].strftime('%H:%M')} {_ago(k['ended'])} · now {state}"
+        if sym in now_by.index:
+            r["Price Now"] = now_by.loc[sym, "Price Now"]
+        start, now_p = _trade_level_numbers(r.get("Aligned Price", "")), _trade_level_numbers(r.get("Price Now", ""))
+        if start and now_p:
+            r["Move Since Aligned"] = _pips_or_dollars(sym, sg * (now_p[0] - start[0]) / pip_size(sym))
+        if pd.notna(r.get("_Aligned At")):
+            r["Aligned Since (Pacific)"] = (("before " if str(r.get("Aligned Since (Pacific)", "")).startswith("before") else "")
+                                            + fmt(r["_Aligned At"]) + " " + _ago(r["_Aligned At"]))
+        if pd.notna(r.get("_Reached At")):
+            r["Reached At (Pacific)"] = fmt(r["_Reached At"]) + " " + _ago(r["_Reached At"])
+        out.append(r)
+    return pd.DataFrame(out)
+
+
 def scan_multitimeframe_alignment(symbol: str, settings: dict) -> dict | None:
     """Use one independent chart-probability scan per timeframe for each symbol."""
     daily_cfg = _chart_timeframe_config(settings, "Daily")
@@ -3931,6 +3976,7 @@ with tab_alignment:
             progress.progress((idx + 1) / max(1, len(mtf_symbols)))
         progress.empty()
         status.empty()
+        _remember_ended(asset_class, (st.session_state.get(mtf_key) or {}).get("rows"), rows)
         st.session_state[mtf_key] = {
             "signature": mtf_cfg_sig,
             "rows": rows,
@@ -3988,11 +4034,11 @@ with tab_alignment:
             ]
             # The main view: just when it aligned, that price, the price now and the move.
             simple_columns = [
-                "Symbol", "Side", "Aligned Since (Pacific)", "Aligned Price", "Price Now", "Move Since Aligned",
+                "Symbol", "Side", "Status", "Aligned Since (Pacific)", "Aligned Price", "Price Now", "Move Since Aligned",
                 "Target Price", "Target From Aligned",
             ]
             reached_columns = [
-                "Symbol", "Side", "Aligned Since (Pacific)", "Aligned Price", "Target Price",
+                "Symbol", "Side", "Status", "Aligned Since (Pacific)", "Aligned Price", "Target Price",
                 "Reached At (Pacific)", "Target From Aligned", "Price Now",
             ]
             other_columns = [
@@ -4014,13 +4060,20 @@ with tab_alignment:
             for category_tab, (group, heading, empty_message) in zip(category_tabs, mtf_sections):
                 with category_tab:
                     subset = mtf_df.loc[mtf_df["Group"].eq(group)].copy()
+                    if group in ("Bullish", "Bearish"):   # still aligned, plus those that ended in the last 2 hours
+                        subset["Status"] = "Aligned"
+                        ended = _ended_rows(asset_class, group, mtf_df)
+                        if not ended.empty:
+                            subset = pd.concat([subset, ended[[c for c in ended.columns if c in subset.columns]]], ignore_index=True)
                     if group in ("Bullish", "Bearish"):   # most recent alignments first
                         subset = subset.sort_values(["_Aligned At", "Symbol"], ascending=[False, True], na_position="last")
                     else:
                         subset = subset.sort_values(
                             ["_Joint Edge", "Symbol"], ascending=[False, True]
                         )
-                    st.markdown(f"#### {heading} — {len(subset)} symbols")
+                    n_ended = int(subset["Status"].ne("Aligned").sum()) if "Status" in subset.columns else 0
+                    st.markdown(f"#### {heading} — {len(subset) - n_ended} symbols"
+                                + (f" + {n_ended} ended in the last 2 hours" if n_ended else ""))
                     if subset.empty:
                         st.info(empty_message)
                     else:
