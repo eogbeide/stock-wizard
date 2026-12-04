@@ -1681,7 +1681,7 @@ INTERVAL_OPTIONS = ["5m", "15m", "30m", "60m", "2h"]   # 2h: 1-hour bars paired 
 DAILY_PERIOD_OPTIONS = ["3mo", "6mo", "1y", "2y", "5y"]
 DEFAULT_ASSET_CLASS = "Forex"
 DEFAULT_SYMBOL_BY_ASSET = {"Forex": "EURUSD=X", "Stocks": "SPY"}
-DEFAULT_PERIOD = "5d"
+DEFAULT_PERIOD = "7d"   # reaches back to the week's open for the week lists
 DEFAULT_INTERVAL = "15m"
 DEFAULT_DAILY_PERIOD = "1y"
 
@@ -3669,10 +3669,28 @@ def scan_hourly_only(symbol: str, settings: dict, timeframe: str = "Hourly") -> 
 # ─── The week's history: every stretch of a read, rebuilt from the charts ─────
 # Each finished candle's read is worked out once (as the chart looked then) and
 # kept for all visitors of the app; only the candle still forming is re-read.
-WEEK_DAYS = 7
 FLICKER = pd.Timedelta(hours=1)   # a break shorter than this doesn't end a stretch (intraday charts)
 CATEGORY_OF = {"BUY / Long favored": "Buy Favored", "SELL / Short favored": "Sell Favored",
                "BUY Watch": "Buy Watch", "SELL Watch": "Sell Watch"}
+
+
+def week_open(symbol: str, daily: bool = False) -> pd.Timestamp:
+    """When this trading week began (UTC): Forex Sunday 22:00, stocks Monday's US
+    open; for daily candles, Monday's date. On the weekend it is the week just ended."""
+    now = pd.Timestamp.now(tz="UTC")
+    if "=X" in str(symbol).upper():
+        start = (now - pd.Timedelta(days=(now.weekday() + 1) % 7)).normalize() + pd.Timedelta(hours=22)
+        if start > now:
+            start -= pd.Timedelta(days=7)
+    else:
+        ny = now.tz_convert("America/New_York")
+        start = (ny - pd.Timedelta(days=ny.weekday())).normalize() + pd.Timedelta(hours=9, minutes=30)
+        if start > ny:
+            start -= pd.Timedelta(days=7)
+        start = start.tz_convert("UTC")
+    if daily:   # Monday's candle (Forex's Sunday evening belongs to Monday)
+        start = (start + pd.Timedelta(hours=3)).normalize()
+    return start
 
 
 @st.cache_resource
@@ -3680,9 +3698,9 @@ def _read_store() -> dict:
     return {}
 
 
-def chart_read_history(symbol: str, time_cfg: dict, days: int = WEEK_DAYS) -> pd.DataFrame | None:
-    """The chart's read at every candle of the last `days` days (as far as the
-    chart's data reaches): read, target, close, high, low; indexed by candle."""
+def chart_read_history(symbol: str, time_cfg: dict, since: pd.Timestamp) -> pd.DataFrame | None:
+    """The chart's read at every candle from `since` (as far as the chart's data
+    reaches): read, target, close, high, low; indexed by candle."""
     data = fetch_market_ohlc(symbol, time_cfg["period"], time_cfg["interval"])
     min_bars = max(60, int(time_cfg["trend_lookback"]) // 2)
     if data.empty or len(data) <= min_bars:
@@ -3691,7 +3709,7 @@ def chart_read_history(symbol: str, time_cfg: dict, days: int = WEEK_DAYS) -> pd
     settings_key = repr(sorted((k, repr(v)) for k, v in time_cfg.items()
                                if k not in ("period", "daily_period", "right_padding")))
     store = _read_store().setdefault((symbol, settings_key), {})
-    start = df.index[-1] - pd.Timedelta(days=days)
+    start = since
     first = max(min_bars, int((df.index < start).sum()))
     rows = []
     for n in range(first + 1, len(df) + 1):
@@ -3767,7 +3785,7 @@ def _stretches(h: pd.DataFrame, state: pd.Series, symbol: str, side_of, gap: pd.
 
 def single_chart_stretches(symbol: str, settings: dict, timeframe: str) -> list[dict]:
     """The week's stretches of each read (Long / Short favored, Buy / Sell Watch) on one chart."""
-    h = chart_read_history(symbol, _chart_timeframe_config(settings, timeframe))
+    h = chart_read_history(symbol, _chart_timeframe_config(settings, timeframe), week_open(symbol, timeframe == "Daily"))
     if h is None or h.empty:
         return []
     state = pd.Series([HOURLY_LABEL.get(r) for r in h["read"]], index=h.index, dtype=object)
@@ -3778,8 +3796,8 @@ def single_chart_stretches(symbol: str, settings: dict, timeframe: str) -> list[
 def alignment_stretches(symbol: str, settings: dict) -> list[dict]:
     """The week's Daily + Hourly alignments (both pointing the same way, Watch counts).
     Each intraday candle is paired with the Daily read of its day (UTC)."""
-    h = chart_read_history(symbol, _chart_timeframe_config(settings, "Hourly"))
-    d = chart_read_history(symbol, _chart_timeframe_config(settings, "Daily"), days=WEEK_DAYS + 7)
+    h = chart_read_history(symbol, _chart_timeframe_config(settings, "Hourly"), week_open(symbol))
+    d = chart_read_history(symbol, _chart_timeframe_config(settings, "Daily"), week_open(symbol, True) - pd.Timedelta(days=10))
     if h is None or d is None or h.empty or d.empty:
         return []
     utc_day = lambda idx: pd.DatetimeIndex(idx).tz_convert("UTC").tz_localize(None).normalize()
@@ -3814,7 +3832,7 @@ def render_stretch_tables(week: pd.DataFrame, word: str, daily: bool, stocks: bo
         when = lambda t: pd.Timestamp(t).tz_convert(PACIFIC).strftime("%a %d %b %H:%M") + " " + _ago(t)
     money = "$" if stocks else "Pips"
     if week.empty:
-        st.info(f"Nothing {word.lower()} in the last {WEEK_DAYS} days.")
+        st.info("Nothing this week yet.")
         return
     rows = []
     for e in week.sort_values("start", ascending=False).to_dict("records"):
@@ -3864,16 +3882,51 @@ def render_stretch_tables(week: pd.DataFrame, word: str, daily: bool, stocks: bo
         st.caption("None right now.")
     else:
         show(now_rows, ["Symbol", "Side"] + read + ["Since", "Price Then", "Price Now", "Now", "Target Price", "Target", "Target Reached"])
-    ended = t[~t["_on"]]
-    hit, with_target = int(t["_hit"].sum()), int(t["_tgt"].sum())
+    # This week: one row per symbol and side, newest first alignment on top.
+    weekly = []
+    for (sym, side, rd), g in week.groupby(["Symbol", "sg", "state"], sort=False):
+        g = g.sort_values("start")
+        first, last = g.iloc[0], g.iloc[-1]
+        on = pd.isna(last["end"])
+        reached, with_target = int(g["reached"].notna().sum()), int(np.isfinite(g["target"]).sum())
+        weekly.append({
+            "Symbol": sym, "Side": "BUY" if side > 0 else "SELL", "Read": rd,
+            "First": ("before the week opened · " if first["before"] else "") + when(first["start"]),
+            "Price Then": fmt_price(sym, first["then"]),
+            "Times": len(g),
+            "Status": "still on" if on else "ended " + when(last["end"]),
+            "Price Now": fmt_price(sym, last["now"]),
+            "Now": _pips_or_dollars(sym, side * (last["now"] - first["then"]) / pip_size(sym)),
+            "Targets": f"{reached} of {with_target}" if with_target else "—",
+            "_first": pd.Timestamp(first["start"]), "_now": side * (last["now"] - first["then"]) / pip_size(sym),
+            "_hit": reached, "_tgt": with_target, "_on": on,
+        })
+    w = pd.DataFrame(weekly).sort_values("_first", ascending=False)
+    opened = week_open(w["Symbol"].iloc[0], daily)
+    opened_txt = opened.strftime("%a %d %b") if daily else opened.tz_convert(PACIFIC).strftime("%a %d %b %H:%M %Z")
+    count = f"{len(w)} symbols" if w["Symbol"].is_unique else f"{len(w)} rows (a symbol can be on both sides)"
+    st.markdown(f"**📅 This week — {count}** (since the week opened, {opened_txt}; newest first)")
+    hit, with_target = int(w["_hit"].sum()), int(w["_tgt"].sum())
     fmt_avg = lambda v: _pips_or_dollars("STOCK" if stocks else "FX=X", v) if np.isfinite(v) else "—"
-    st.markdown(f"**📅 This week — {len(t)}** (every one since {when(week['start'].min())}, newest first)")
-    st.caption(
-        f"Target reached {hit} of {with_target}" + (f" ({100 * hit / with_target:.0f}%)" if with_target else "")
-        + (f" · ended {len(ended)}: in profit at the end {100 * (ended['_end'] > 0).mean():.0f}%, average {fmt_avg(ended['_end'].mean())}"
-           if len(ended) else "")
-        + f" · all {len(t)}: in profit now {100 * (t['_now'] > 0).mean():.0f}%, average now {fmt_avg(t['_now'].mean())}")
-    show(t, ["Symbol", "Side"] + read + ["Since", "Price Then", "Ended", "At End", "Price Now", "Now", "Target Price", "Target Reached"])
+    st.caption(f"{len(w)} symbols, {int(w['Times'].sum())} times in all · still on {int(w['_on'].sum())} · "
+               f"targets reached {hit} of {with_target}" + (f" ({100 * hit / with_target:.0f}%)" if with_target else "")
+               + f" · in profit now (from the first price) {100 * (w['_now'] > 0).mean():.0f}%, average {fmt_avg(w['_now'].mean())}")
+    week_config = {
+        **config,
+        "First": st.column_config.TextColumn(f"First {word}" if word != "Since" else "First Since",
+                                             help="The first time this week (candle start); its price is Price Then."),
+        "Times": st.column_config.NumberColumn("Times", help="How many separate times this week (breaks under an hour don't count)."),
+        "Status": st.column_config.TextColumn("Status", help="Still on now, or when the last one ended."),
+        "Now": st.column_config.TextColumn(money, help="Price now against the price the first time this week."),
+        "Targets": st.column_config.TextColumn("Targets Reached", help="How many of this week's times reached the target noted then."),
+    }
+    cols = ["Symbol", "Side"] + read + ["First", "Price Then", "Times", "Status", "Price Now", "Now", "Targets"]
+    tone = [c for c in ("Side", "Now") if c in cols]
+    try:
+        styled = w[cols].style.map(_stretch_tone, subset=tone)
+    except AttributeError:  # pandas < 2.1
+        styled = w[cols].style.applymap(_stretch_tone, subset=tone)
+    st.dataframe(styled, hide_index=True, use_container_width=True, column_config=week_config)
 
 
 def scan_multitimeframe_alignment(symbol: str, settings: dict) -> dict | None:
