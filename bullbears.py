@@ -3181,7 +3181,7 @@ try:
     st_autorefresh(interval=MTF_REFRESH_SECONDS * 1000, key="mtf_autorefresh")
 except ImportError:
     pass
-tab_alignment, tab_hourly, tab_chart = st.tabs(["MTF Alignment", "Hourly", "Trading Chart"])
+tab_alignment, tab_hourly, tab_daily, tab_chart = st.tabs(["MTF Alignment", "Hourly", "Daily", "Trading Chart"])
 
 
 def _chart_timeframe_config(base_cfg: dict, timeframe: str) -> dict:
@@ -3606,10 +3606,11 @@ HOURLY_LABEL = {"BUY / Long favored": "Long favored", "SELL / Short favored": "S
                 "BUY Watch": "Buy Watch", "SELL Watch": "Sell Watch"}
 
 
-def scan_hourly_only(symbol: str, settings: dict) -> dict | None:
-    """The Hourly chart alone: its read now, since when it has read that (Favored
-    and Watch kept apart), the price then and now, and the chart's target."""
-    hourly_cfg = _chart_timeframe_config(settings, "Hourly")
+def scan_hourly_only(symbol: str, settings: dict, timeframe: str = "Hourly") -> dict | None:
+    """One chart alone (Hourly or Daily): its read now, since when it has read that
+    (Favored and Watch kept apart), the price then and now, and the chart's target."""
+    hourly_cfg = _chart_timeframe_config(settings, timeframe)
+    daily = timeframe == "Daily"
     data = fetch_market_ohlc(symbol, hourly_cfg["period"], hourly_cfg["interval"])
     if data.empty or len(data) < max(60, hourly_cfg["trend_lookback"] // 2):
         return None
@@ -3625,7 +3626,7 @@ def scan_hourly_only(symbol: str, settings: dict) -> dict | None:
     if side is None:
         return row
     per_day = {"5m": 288, "15m": 96, "30m": 48, "60m": 24, "1h": 24, "2h": 12}.get(str(hourly_cfg.get("interval")), 96)
-    run = _side_run_start(symbol, hourly_cfg, side, 2 * per_day)
+    run = _side_run_start(symbol, hourly_cfg, side, 60 if daily else 2 * per_day)   # Daily: up to 60 days back
     if run is None:
         return row
     _, _, capped, reads = run
@@ -3638,13 +3639,20 @@ def scan_hourly_only(symbol: str, settings: dict) -> dict | None:
     capped = capped and len(same) == len(reads)
     then = safe_float(data["Close"].loc[since]) if since in data.index else now
     sg = 1 if side == "buy" else -1
-    fmt = lambda t: pd.Timestamp(t).tz_convert(PACIFIC).strftime("%a %d %b %H:%M")
+    if daily:   # daily candles are dated by their day
+        day = lambda t: (pd.Timestamp(t).tz_convert("UTC") if pd.Timestamp(t).tzinfo else pd.Timestamp(t)).tz_localize(None).normalize()
+        fmt = lambda t: day(t).strftime("%a %d %b")
+        ago = lambda t: (lambda d: "(today)" if d == 0 else "(1 day ago)" if d == 1 else f"({d} days ago)")(
+            max(0, (pd.Timestamp.now(tz="UTC").tz_localize(None).normalize() - day(t)).days))
+    else:
+        fmt = lambda t: pd.Timestamp(t).tz_convert(PACIFIC).strftime("%a %d %b %H:%M")
+        ago = _ago
     row.update({
         "Side": "BUY" if sg > 0 else "SELL",
-        "Since (Pacific)": ("before " if capped else "") + fmt(since) + " " + _ago(since),
+        "Since (Pacific)": ("before " if capped else "") + fmt(since) + " " + ago(since),
         "Price Then": fmt_price(symbol, then),
         "Pips": "just turned" if pd.Timestamp(since) == df.index[-1] else _pips_or_dollars(symbol, sg * (now - then) / pip_size(symbol)),
-        "_since": pd.Timestamp(since).tz_convert("UTC"),
+        "_since": pd.Timestamp(since).tz_localize(None),
     })
     tg = _trade_level_numbers(trade.get("Target 1", ""))
     if tg and sg * (tg[0] - then) > pip_size(symbol) / 2:
@@ -3654,7 +3662,7 @@ def scan_hourly_only(symbol: str, settings: dict) -> dict | None:
                     "Target Pips": _pips_or_dollars(symbol, sg * (tg[0] - then) / pip_size(symbol))})
         if hit.any():
             at = after.index[int(hit.to_numpy().argmax())]
-            row.update({"Reached At (Pacific)": fmt(at) + " " + _ago(at), "_reached": pd.Timestamp(at).tz_convert("UTC")})
+            row.update({"Reached At (Pacific)": fmt(at) + " " + ago(at), "_reached": pd.Timestamp(at).tz_localize(None)})
     return row
 
 
@@ -4239,22 +4247,25 @@ with tab_alignment:
 # Removed unused tab_rules page to keep only Trading Chart and MTF Alignment.
 
 
-with tab_hourly:
-    st.subheader("Hourly chart only")
-    st.caption("The Hourly chart's read on its own (no Daily check), refreshed every 2 minutes. "
-               f"Hourly chart: {cfg.get('period')} of {cfg.get('interval')} candles (set in the sidebar). "
-               "Since = when the Hourly chart began this read; Pips = price now against the price then.")
-    hourly_key = f"hourly_only_results_{asset_class}"
+def render_single_chart(timeframe: str) -> None:
+    """The Hourly or Daily tab: one chart's read for every symbol, grouped."""
+    st.subheader(f"{timeframe} chart only")
+    chart_set = (f"{cfg.get('daily_period')} of daily candles" if timeframe == "Daily"
+                 else f"{cfg.get('period')} of {cfg.get('interval')} candles")
+    st.caption(f"The {timeframe} chart's read on its own, refreshed every 2 minutes. "
+               f"{timeframe} chart: {chart_set} (set in the sidebar). "
+               f"Since = when the {timeframe} chart began this read; Pips = price now against the price then.")
+    hourly_key = f"{timeframe.lower()}_only_results_{asset_class}"
     hourly_sig = repr((asset_class, tuple(sorted((k, repr(v)) for k, v in cfg.items()))))
     hourly_prev = st.session_state.get(hourly_key)
     hourly_due = (hourly_prev is None or hourly_prev.get("signature") != hourly_sig
                   or time.time() - hourly_prev.get("at", 0) >= MTF_REFRESH_SECONDS - 10)
-    if st.button("Scan Hourly now", key=f"hourly_run_{asset_class}", use_container_width=True) or hourly_due:
+    if st.button(f"Scan {timeframe} now", key=f"{timeframe.lower()}_run_{asset_class}", use_container_width=True) or hourly_due:
         h_rows, progress = [], st.progress(0)
         universe = sorted(current_universe)
         for n, sym in enumerate(universe):
             try:
-                r = scan_hourly_only(sym, cfg)
+                r = scan_hourly_only(sym, cfg, timeframe)
                 if r is not None:
                     h_rows.append(r)
             except Exception as exc:  # noqa: BLE001
@@ -4284,10 +4295,10 @@ with tab_hourly:
             except AttributeError:  # pandas < 2.1
                 styled = frame[cols].style.applymap(_h_tone, subset=tone)
             st.dataframe(styled, hide_index=True, use_container_width=True, column_config={
-                "Price Then": st.column_config.TextColumn("Price Then", help="The price when the Hourly chart began this read."),
+                "Price Then": st.column_config.TextColumn("Price Then", help=f"The price when the {timeframe} chart began this read."),
                 "Pips": st.column_config.TextColumn("$" if stocks_h else "Pips", help="Price now against the price then."),
                 "Target Pips": st.column_config.TextColumn("Target $" if stocks_h else "Target Pips",
-                                                           help="The Hourly chart's target against the price then."),
+                                                           help=f"The {timeframe} chart's target against the price then."),
                 "Reached At (Pacific)": st.column_config.TextColumn("Reached At (Pacific)",
                                                                     help="First candle after it began that touched the target."),
             })
@@ -4315,3 +4326,10 @@ with tab_hourly:
                         _h_table(part.loc[reached].sort_values("_reached", ascending=False), hit_cols + (["Read"] if g == "Watch" else []))
                     else:
                         st.caption("None yet.")
+
+
+with tab_hourly:
+    render_single_chart("Hourly")
+
+with tab_daily:
+    render_single_chart("Daily")
