@@ -3524,7 +3524,7 @@ def scan_multitimeframe_alignment(symbol: str, settings: dict) -> dict | None:
     )
 
     # When the two charts began agreeing, and the move since then.
-    since_fields = {"Aligned Since (Pacific)": "—", "Aligned Price": "—", "Both Favored (Pacific)": "—", "Move Since Aligned": "—",
+    since_fields = {"Aligned Since (Pacific)": "—", "_Aligned At": pd.NaT, "Aligned Price": "—", "Target From Aligned": "—", "Both Favored (Pacific)": "—", "Move Since Aligned": "—",
                     "Move Since Both Favored": "—"}
     if group in ("Bullish", "Bearish"):
         try:
@@ -3536,6 +3536,11 @@ def scan_multitimeframe_alignment(symbol: str, settings: dict) -> dict | None:
             fmt = lambda t: pd.Timestamp(t).tz_convert(PACIFIC).strftime("%a %d %b %H:%M")
             since_fields["Aligned Since (Pacific)"] = ("before " if capped else "") + fmt(when)
             since_fields["Aligned Price"] = fmt_price(symbol, start_price)
+            since_fields["_Aligned At"] = pd.Timestamp(when).tz_convert("UTC")
+            tg = _trade_level_numbers(hourly_row.get("Target", ""))
+            if tg and np.isfinite(start_price):
+                since_fields["Target From Aligned"] = _pips_or_dollars(
+                    symbol, (tg[0] - start_price) * (1 if group == "Bullish" else -1) / pip_size(symbol))
             if favored is None:
                 since_fields["Both Favored (Pacific)"] = "not yet"
             else:
@@ -3785,6 +3790,7 @@ with tab_alignment:
             # The main view: just when it aligned, that price, the price now and the move.
             simple_columns = [
                 "Symbol", "Side", "Aligned Since (Pacific)", "Aligned Price", "Price Now", "Move Since Aligned",
+                "Target Price", "Target From Aligned",
             ]
             other_columns = [
                 "Symbol", "Price Now", "Daily", "Hourly", "Alignment",
@@ -3803,9 +3809,12 @@ with tab_alignment:
             for category_tab, (group, heading, empty_message) in zip(category_tabs, mtf_sections):
                 with category_tab:
                     subset = mtf_df.loc[mtf_df["Group"].eq(group)].copy()
-                    subset = subset.sort_values(
-                        ["_Joint Edge", "Symbol"], ascending=[False, True]
-                    )
+                    if group in ("Bullish", "Bearish"):   # most recent alignments first
+                        subset = subset.sort_values(["_Aligned At", "Symbol"], ascending=[False, True], na_position="last")
+                    else:
+                        subset = subset.sort_values(
+                            ["_Joint Edge", "Symbol"], ascending=[False, True]
+                        )
                     st.markdown(f"#### {heading} — {len(subset)} symbols")
                     if subset.empty:
                         st.info(empty_message)
@@ -3928,6 +3937,14 @@ with tab_alignment:
                                         "$" if stocks else "Pips",
                                         help="Price now against the aligned price, positive = in the trade's favour.",
                                     ),
+                                    "Target Price": st.column_config.TextColumn(
+                                        "Target Price", help="The Hourly chart's target (the email alerts use the same).",
+                                    ),
+                                    "Target From Aligned": st.column_config.TextColumn(
+                                        "Target $" if stocks else "Target Pips",
+                                        help="Target against the aligned price, the same start as the Pips column. "
+                                             "Pips above the target pips = past the target.",
+                                    ),
                                 },
                             )
                             with st.expander("More details: grade, best entry, target and stop"):
@@ -3941,7 +3958,7 @@ with tab_alignment:
                             )
                         st.download_button(
                             f"Download {heading} CSV",
-                            data=subset.drop(columns=["_Joint Edge"]).to_csv(index=False).encode("utf-8"),
+                            data=subset.drop(columns=["_Joint Edge", "_Aligned At"], errors="ignore").to_csv(index=False).encode("utf-8"),
                             file_name=(
                                 f"stock_wizard_mtf_{asset_class.lower()}_"
                                 f"{group.lower()}.csv"
@@ -3953,7 +3970,7 @@ with tab_alignment:
                 complete = mtf_df.sort_values(
                     ["Group", "_Joint Edge", "Symbol"],
                     ascending=[True, False, True],
-                ).drop(columns=["_Joint Edge"])
+                ).drop(columns=["_Joint Edge", "_Aligned At"], errors="ignore")
                 st.dataframe(complete, use_container_width=True, hide_index=True)
                 st.download_button(
                     "Download all comparisons CSV",
