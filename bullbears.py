@@ -3523,7 +3523,7 @@ def _latest_prices(symbols: tuple) -> dict:
 
 def render_mtf_history(market: str) -> None:
     """Alignments stay listed after they end, to see how they did over time."""
-    st.markdown("#### 📜 Every alignment, last 7 days")
+    st.markdown("#### 📜 Every alignment the email server saw, last 7 days")
     try:
         with st.spinner("Loading the history from the Stock Wizard server (up to a minute if it was asleep)..."):
             data = fetch_mtf_history(market)
@@ -3666,49 +3666,214 @@ def scan_hourly_only(symbol: str, settings: dict, timeframe: str = "Hourly") -> 
     return row
 
 
-KEEP_ENDED_SECONDS = 2 * 3600   # an alignment that ends stays listed this long, to see how it does
+# ─── The week's history: every stretch of a read, rebuilt from the charts ─────
+# Each finished candle's read is worked out once (as the chart looked then) and
+# kept for all visitors of the app; only the candle still forming is re-read.
+WEEK_DAYS = 7
+FLICKER = pd.Timedelta(hours=1)   # a break shorter than this doesn't end a stretch (intraday charts)
+CATEGORY_OF = {"BUY / Long favored": "Buy Favored", "SELL / Short favored": "Sell Favored",
+               "BUY Watch": "Buy Watch", "SELL Watch": "Sell Watch"}
 
 
-def _remember_ended(market: str, before: list | None, after: list) -> None:
-    """Keeps the last row of each alignment that ended between two scans (this
-    browser session), and forgets it when it re-aligns the same way or after
-    KEEP_ENDED_SECONDS."""
-    kept = st.session_state.setdefault(f"mtf_kept_{market}", {})
-    now = pd.Timestamp.now(tz=PACIFIC)
-    group_now = {r["Symbol"]: r["Group"] for r in after}
-    for r in before or []:
-        if r["Group"] in ("Bullish", "Bearish") and group_now.get(r["Symbol"]) != r["Group"]:
-            kept[(r["Symbol"], r["Group"])] = {"row": dict(r), "ended": now}
-    for key in list(kept):
-        if group_now.get(key[0]) == key[1] or (now - kept[key]["ended"]).total_seconds() > KEEP_ENDED_SECONDS:
-            del kept[key]
+@st.cache_resource
+def _read_store() -> dict:
+    return {}
 
 
-def _ended_rows(market: str, group: str, current: pd.DataFrame) -> pd.DataFrame:
-    """Kept rows for this group, with the price and pips brought up to date."""
-    kept = st.session_state.get(f"mtf_kept_{market}", {})
-    now_by = current.set_index("Symbol") if not current.empty else pd.DataFrame()
-    fmt = lambda t: pd.Timestamp(t).tz_convert(PACIFIC).strftime("%a %d %b %H:%M")
-    out = []
-    for (sym, g), k in kept.items():
-        if g != group:
-            continue
-        r = dict(k["row"])
-        sg = 1 if g == "Bullish" else -1
-        state = now_by.loc[sym, "Group"] if sym in now_by.index else "no data"
-        r["Status"] = f"Ended {k['ended'].strftime('%H:%M')} {_ago(k['ended'])} · now {state}"
-        if sym in now_by.index:
-            r["Price Now"] = now_by.loc[sym, "Price Now"]
-        start, now_p = _trade_level_numbers(r.get("Aligned Price", "")), _trade_level_numbers(r.get("Price Now", ""))
-        if start and now_p:
-            r["Move Since Aligned"] = _pips_or_dollars(sym, sg * (now_p[0] - start[0]) / pip_size(sym))
-        if pd.notna(r.get("_Aligned At")):
-            r["Aligned Since (Pacific)"] = (("before " if str(r.get("Aligned Since (Pacific)", "")).startswith("before") else "")
-                                            + fmt(r["_Aligned At"]) + " " + _ago(r["_Aligned At"]))
-        if pd.notna(r.get("_Reached At")):
-            r["Reached At (Pacific)"] = fmt(r["_Reached At"]) + " " + _ago(r["_Reached At"])
-        out.append(r)
-    return pd.DataFrame(out)
+def chart_read_history(symbol: str, time_cfg: dict, days: int = WEEK_DAYS) -> pd.DataFrame | None:
+    """The chart's read at every candle of the last `days` days (as far as the
+    chart's data reaches): read, target, close, high, low; indexed by candle."""
+    data = fetch_market_ohlc(symbol, time_cfg["period"], time_cfg["interval"])
+    min_bars = max(60, int(time_cfg["trend_lookback"]) // 2)
+    if data.empty or len(data) <= min_bars:
+        return None
+    df = prepare_indicators(data, time_cfg, symbol)
+    settings_key = repr(sorted((k, repr(v)) for k, v in time_cfg.items()
+                               if k not in ("period", "daily_period", "right_padding")))
+    store = _read_store().setdefault((symbol, settings_key), {})
+    start = df.index[-1] - pd.Timedelta(days=days)
+    first = max(min_bars, int((df.index < start).sum()))
+    rows = []
+    for n in range(first + 1, len(df) + 1):
+        t, last = df.index[n - 1], n == len(df)
+        got = None if last else store.get(t)
+        if got is None:
+            sub = df.iloc[:n]
+            _, slope, _ = regression_line(sub["Close"], time_cfg["trend_lookback"])
+            trade = classify_trade(symbol, sub, slope, time_cfg)
+            tg = _trade_level_numbers(trade.get("Target 1", ""))
+            got = (probability_trade_read(trade)["Read"], float(tg[0]) if tg else np.nan)
+            if not last:
+                store[t] = got
+        rows.append((t, *got))
+    if len(store) > 20000:   # keep the shared store small
+        for t in [t for t in store if t < start]:
+            del store[t]
+    h = pd.DataFrame(rows, columns=["t", "read", "target"]).set_index("t")
+    return h.join(df[["Close", "High", "Low"]])
+
+
+def _smooth(state: pd.Series, gap: pd.Timedelta) -> pd.Series:
+    """Fills a break shorter than `gap` between two stretches of the same state."""
+    vals, times = list(state.to_numpy()), state.index
+    runs, i = [], 0
+    while i < len(vals):
+        j = i
+        while j + 1 < len(vals) and vals[j + 1] == vals[i]:
+            j += 1
+        runs.append([vals[i], i, j])
+        i = j + 1
+    for k in range(1, len(runs) - 1):
+        prev, mid, nxt = runs[k - 1], runs[k], runs[k + 1]
+        if prev[0] is not None and prev[0] == nxt[0] and times[nxt[1]] - times[mid[1]] < gap:
+            for x in range(mid[1], mid[2] + 1):
+                vals[x] = prev[0]
+            mid[0] = prev[0]
+    return pd.Series(vals, index=times, dtype=object)
+
+
+def _stretches(h: pd.DataFrame, state: pd.Series, symbol: str, side_of, gap: pd.Timedelta = FLICKER) -> list[dict]:
+    """Each stretch of the same state (breaks shorter than `gap` don't count):
+    start, end (or still on), the price then, at the end and now, the target noted
+    at the start and when it was first touched (from the next candle on)."""
+    state = _smooth(state, gap) if gap > pd.Timedelta(0) else state
+    out, vals, times = [], state.to_numpy(), state.index
+    now_price = safe_float(h["Close"].iloc[-1])
+    i = 0
+    while i < len(vals):
+        j = i
+        while j + 1 < len(vals) and vals[j + 1] == vals[i]:
+            j += 1
+        if vals[i] is not None:
+            sg = side_of(vals[i])
+            then = safe_float(h["Close"].iloc[i])
+            ended = j + 1 < len(vals)
+            tgt = safe_float(h["target"].iloc[i])
+            if not (np.isfinite(tgt) and sg * (tgt - then) > pip_size(symbol) / 2):
+                tgt = np.nan
+            reached = pd.NaT
+            if np.isfinite(tgt):
+                after = h.iloc[i + 1:]
+                hit = after["High"] >= tgt if sg > 0 else after["Low"] <= tgt
+                if hit.any():
+                    reached = after.index[int(hit.to_numpy().argmax())]
+            out.append({"Symbol": symbol, "state": vals[i], "sg": sg, "start": times[i], "before": i == 0,
+                        "end": times[j + 1] if ended else pd.NaT,
+                        "then": then, "at_end": safe_float(h["Close"].iloc[j + 1]) if ended else np.nan,
+                        "now": now_price, "target": tgt, "reached": reached})
+        i = j + 1
+    return out
+
+
+def single_chart_stretches(symbol: str, settings: dict, timeframe: str) -> list[dict]:
+    """The week's stretches of each read (Long / Short favored, Buy / Sell Watch) on one chart."""
+    h = chart_read_history(symbol, _chart_timeframe_config(settings, timeframe))
+    if h is None or h.empty:
+        return []
+    state = pd.Series([HOURLY_LABEL.get(r) for r in h["read"]], index=h.index, dtype=object)
+    return _stretches(h, state, symbol, lambda v: 1 if v in ("Long favored", "Buy Watch") else -1,
+                      gap=pd.Timedelta(0) if timeframe == "Daily" else FLICKER)
+
+
+def alignment_stretches(symbol: str, settings: dict) -> list[dict]:
+    """The week's Daily + Hourly alignments (both pointing the same way, Watch counts).
+    Each intraday candle is paired with the Daily read of its day (UTC)."""
+    h = chart_read_history(symbol, _chart_timeframe_config(settings, "Hourly"))
+    d = chart_read_history(symbol, _chart_timeframe_config(settings, "Daily"), days=WEEK_DAYS + 7)
+    if h is None or d is None or h.empty or d.empty:
+        return []
+    utc_day = lambda idx: pd.DatetimeIndex(idx).tz_convert("UTC").tz_localize(None).normalize()
+    daily = pd.Series(d["read"].to_numpy(), index=utc_day(d.index))
+    daily = daily[~daily.index.duplicated(keep="last")].sort_index()
+    pos = np.searchsorted(daily.index.values, utc_day(h.index).values, side="right") - 1
+    d_read = [daily.iloc[k] if k >= 0 else "WAIT" for k in pos]
+    groups = [classify_multitimeframe_alignment(CATEGORY_OF.get(dr, "WAIT"), CATEGORY_OF.get(hr, "WAIT"))[1]
+              for dr, hr in zip(d_read, h["read"])]
+    state = pd.Series([g if g in ("Bullish", "Bearish") else None for g in groups], index=h.index, dtype=object)
+    return _stretches(h, state, symbol, lambda v: 1 if v == "Bullish" else -1)
+
+
+def _stretch_tone(v):
+    t = str(v).strip()
+    if t == "BUY" or (t.startswith("+") and t not in ("+0.0 pips", "+$0.00")):
+        return "color: #16a34a; font-weight: 600"
+    if t == "SELL" or t.startswith(("−", "-")):
+        return "color: #dc2626; font-weight: 600"
+    return ""
+
+
+def render_stretch_tables(week: pd.DataFrame, word: str, daily: bool, stocks: bool, show_read: bool = False,
+                          title: str | None = None) -> None:
+    """Two tables for one group: the stretches on now (newest first), then every
+    stretch of the week with how it did, newest first, so new ones join the top."""
+    if daily:   # daily candles are dated by their UTC day
+        day = lambda t: (pd.Timestamp(t).tz_convert("UTC") if pd.Timestamp(t).tzinfo else pd.Timestamp(t)).tz_localize(None).normalize()
+        when = lambda t: day(t).strftime("%a %d %b") + " " + (lambda d: "(today)" if d == 0 else "(1 day ago)" if d == 1 else f"({d} days ago)")(
+            max(0, (pd.Timestamp.now(tz="UTC").tz_localize(None).normalize() - day(t)).days))
+    else:
+        when = lambda t: pd.Timestamp(t).tz_convert(PACIFIC).strftime("%a %d %b %H:%M") + " " + _ago(t)
+    money = "$" if stocks else "Pips"
+    if week.empty:
+        st.info(f"Nothing {word.lower()} in the last {WEEK_DAYS} days.")
+        return
+    rows = []
+    for e in week.sort_values("start", ascending=False).to_dict("records"):
+        s, sg = e["Symbol"], e["sg"]
+        unit = lambda a, b: _pips_or_dollars(s, sg * (a - b) / pip_size(s)) if np.isfinite(a) and np.isfinite(b) else "—"
+        on = pd.isna(e["end"])
+        rows.append({
+            "Symbol": s, "Side": "BUY" if sg > 0 else "SELL", "Read": e["state"],
+            "Since": ("before " if e["before"] else "") + when(e["start"]),
+            "Price Then": fmt_price(s, e["then"]),
+            "Ended": "still on" if on else when(e["end"]),
+            "At End": "—" if on else unit(e["at_end"], e["then"]),
+            "Price Now": fmt_price(s, e["now"]),
+            "Now": unit(e["now"], e["then"]),
+            "Target Price": fmt_price(s, e["target"]) if np.isfinite(e["target"]) else "—",
+            "Target": unit(e["target"], e["then"]) if np.isfinite(e["target"]) else "—",
+            "Target Reached": ("—" if not np.isfinite(e["target"]) else "Not yet" if pd.isna(e["reached"]) else when(e["reached"])),
+            "_on": on, "_now": sg * (e["now"] - e["then"]) / pip_size(s),
+            "_end": sg * (e["at_end"] - e["then"]) / pip_size(s) if not on else np.nan,
+            "_hit": pd.notna(e["reached"]), "_tgt": bool(np.isfinite(e["target"])),
+        })
+    t = pd.DataFrame(rows)
+    since_label = f"{word} (Pacific)" if not daily else word
+    config = {
+        "Since": st.column_config.TextColumn(since_label, help=f"When it began ({'candle start' if not daily else 'the day'}); "
+                                                         "'before' = it began before the chart's data starts."),
+        "Price Then": st.column_config.TextColumn("Price Then", help="The close of the candle where it began."),
+        "Ended": st.column_config.TextColumn("Ended", help="When it stopped (a break under an hour doesn't count), or 'still on'."),
+        "At End": st.column_config.TextColumn(f"{money} at End", help="The price when it ended against the price then."),
+        "Now": st.column_config.TextColumn(money if True else money, help="Price now against the price then, positive = in the trade's favour."),
+        "Target": st.column_config.TextColumn(f"Target {money}", help="The chart's target when it began, against the price then."),
+        "Target Reached": st.column_config.TextColumn("Target Reached", help="The first candle after it began that touched that target."),
+    }
+
+    def show(frame, cols):
+        tone = [c for c in ("Side", "At End", "Now", "Target") if c in cols]
+        try:
+            styled = frame[cols].style.map(_stretch_tone, subset=tone)
+        except AttributeError:  # pandas < 2.1
+            styled = frame[cols].style.applymap(_stretch_tone, subset=tone)
+        st.dataframe(styled, hide_index=True, use_container_width=True, column_config=config)
+
+    read = ["Read"] if show_read else []
+    now_rows = t[t["_on"]]
+    st.markdown(f"**🆕 {title or word} now — {len(now_rows)}** (newest first)")
+    if now_rows.empty:
+        st.caption("None right now.")
+    else:
+        show(now_rows, ["Symbol", "Side"] + read + ["Since", "Price Then", "Price Now", "Now", "Target Price", "Target", "Target Reached"])
+    ended = t[~t["_on"]]
+    hit, with_target = int(t["_hit"].sum()), int(t["_tgt"].sum())
+    fmt_avg = lambda v: _pips_or_dollars("STOCK" if stocks else "FX=X", v) if np.isfinite(v) else "—"
+    st.markdown(f"**📅 This week — {len(t)}** (every one since {when(week['start'].min())}, newest first)")
+    st.caption(
+        f"Target reached {hit} of {with_target}" + (f" ({100 * hit / with_target:.0f}%)" if with_target else "")
+        + (f" · ended {len(ended)}: in profit at the end {100 * (ended['_end'] > 0).mean():.0f}%, average {fmt_avg(ended['_end'].mean())}"
+           if len(ended) else "")
+        + f" · all {len(t)}: in profit now {100 * (t['_now'] > 0).mean():.0f}%, average now {fmt_avg(t['_now'].mean())}")
+    show(t, ["Symbol", "Side"] + read + ["Since", "Price Then", "Ended", "At End", "Price Now", "Now", "Target Price", "Target Reached"])
 
 
 def scan_multitimeframe_alignment(symbol: str, settings: dict) -> dict | None:
@@ -3960,11 +4125,15 @@ with tab_alignment:
         type="primary", use_container_width=True,
         key=f"mtf_run_{asset_class}",
     ) or mtf_due:
-        rows, errors, insufficient = [], [], []
+        rows, errors, insufficient, stretches = [], [], [], []
         progress = st.progress(0)
         status = st.empty()
         for idx, mtf_symbol in enumerate(mtf_symbols):
             status.caption(f"Comparing {mtf_symbol} — Daily and Hourly")
+            try:
+                stretches.extend(alignment_stretches(mtf_symbol, cfg))
+            except Exception as exc:  # noqa: BLE001
+                errors.append(f"{mtf_symbol} (week): {exc}")
             try:
                 result = scan_multitimeframe_alignment(mtf_symbol, cfg)
                 if result is None:
@@ -3976,12 +4145,12 @@ with tab_alignment:
             progress.progress((idx + 1) / max(1, len(mtf_symbols)))
         progress.empty()
         status.empty()
-        _remember_ended(asset_class, (st.session_state.get(mtf_key) or {}).get("rows"), rows)
         st.session_state[mtf_key] = {
             "signature": mtf_cfg_sig,
             "rows": rows,
             "errors": errors,
             "insufficient": insufficient,
+            "stretches": stretches,
             "timestamp": pd.Timestamp.now(tz=PACIFIC).strftime("%Y-%m-%d %H:%M:%S %Z"),
             "at": time.time(),
         }
@@ -4032,15 +4201,6 @@ with tab_alignment:
                 "Stop Price", "Risk Pips", "Risk:Reward",
                 "Daily", "Hourly", "Plan Status",
             ]
-            # The main view: just when it aligned, that price, the price now and the move.
-            simple_columns = [
-                "Symbol", "Side", "Status", "Aligned Since (Pacific)", "Aligned Price", "Price Now", "Move Since Aligned",
-                "Target Price", "Target From Aligned",
-            ]
-            reached_columns = [
-                "Symbol", "Side", "Status", "Aligned Since (Pacific)", "Aligned Price", "Target Price",
-                "Reached At (Pacific)", "Target From Aligned", "Price Now",
-            ]
             other_columns = [
                 "Symbol", "Price Now", "Daily", "Hourly", "Alignment",
                 "Daily Trend", "Hourly Trend", "Daily Edge %", "Hourly Edge %",
@@ -4054,26 +4214,19 @@ with tab_alignment:
             category_tabs = st.tabs([
                 f"{label} ({int(mtf_df['Group'].eq(group).sum())})"
                 for group, label, _ in mtf_sections
-            ] + ["📜 History (7 days)"])
+            ] + ["📜 Server history (2-hour, emails)"])
             with category_tabs[-1]:
                 render_mtf_history(asset_class)
             for category_tab, (group, heading, empty_message) in zip(category_tabs, mtf_sections):
                 with category_tab:
                     subset = mtf_df.loc[mtf_df["Group"].eq(group)].copy()
-                    if group in ("Bullish", "Bearish"):   # still aligned, plus those that ended in the last 2 hours
-                        subset["Status"] = "Aligned"
-                        ended = _ended_rows(asset_class, group, mtf_df)
-                        if not ended.empty:
-                            subset = pd.concat([subset, ended[[c for c in ended.columns if c in subset.columns]]], ignore_index=True)
                     if group in ("Bullish", "Bearish"):   # most recent alignments first
                         subset = subset.sort_values(["_Aligned At", "Symbol"], ascending=[False, True], na_position="last")
                     else:
                         subset = subset.sort_values(
                             ["_Joint Edge", "Symbol"], ascending=[False, True]
                         )
-                    n_ended = int(subset["Status"].ne("Aligned").sum()) if "Status" in subset.columns else 0
-                    st.markdown(f"#### {heading} — {len(subset) - n_ended} symbols"
-                                + (f" + {n_ended} ended in the last 2 hours" if n_ended else ""))
+                    st.markdown(f"#### {heading} — {len(subset)} symbols")
                     if subset.empty:
                         st.info(empty_message)
                     else:
@@ -4172,65 +4325,8 @@ with tab_alignment:
                         except TypeError:  # older Streamlit without pinned columns
                             pass
                         if group in ("Bullish", "Bearish"):
-                            reached = subset["Reached At (Pacific)"].ne("—")
-                            simple_config = {
-                                    "Symbol": config.get("Symbol", "Symbol"),
-                                    "Aligned Since (Pacific)": st.column_config.TextColumn(
-                                        "Aligned (Pacific)",
-                                        help="When the Daily and Hourly charts began pointing this way.",
-                                    ),
-                                    "Aligned Price": st.column_config.TextColumn(
-                                        "Aligned Price", help="The price when they aligned.",
-                                    ),
-                                    "Price Now": st.column_config.TextColumn("Price Now"),
-                                    "Move Since Aligned": st.column_config.TextColumn(
-                                        "$" if stocks else "Pips",
-                                        help="Price now against the aligned price, positive = in the trade's favour.",
-                                    ),
-                                    "Target Price": st.column_config.TextColumn(
-                                        "Target Price", help="The Hourly chart's target (the email alerts use the same).",
-                                    ),
-                                    "Target Reached (Pacific)": st.column_config.TextColumn(
-                                        "Target Reached (Pacific)",
-                                        help="Whether the price has touched the Target Price since it aligned, and the "
-                                             "first candle that did. The chart's target can move as new candles come in.",
-                                    ),
-                                    "Target From Aligned": st.column_config.TextColumn(
-                                        "Target $" if stocks else "Target Pips",
-                                        help="Target against the aligned price, the same start as the Pips column. "
-                                             "Pips above the target pips = past the target.",
-                                    ),
-                            }
-
-                            def _simple_table(frame, cols, extra=None):
-                                tone = [c for c in ("Side", "Move Since Aligned", "Target From Aligned") if c in cols]
-                                try:
-                                    styled = frame[cols].style.map(_tone, subset=tone)
-                                except AttributeError:  # pandas < 2.1
-                                    styled = frame[cols].style.applymap(_tone, subset=tone)
-                                st.dataframe(styled, hide_index=True, use_container_width=True,
-                                             column_config={**simple_config, **(extra or {})})
-
-                            open_rows = subset.loc[~reached]
-                            st.markdown(f"**⏳ Target not reached yet — {len(open_rows)}**")
-                            if open_rows.empty:
-                                st.caption("None: every symbol here has reached its target.")
-                            else:
-                                _simple_table(open_rows, simple_columns)
-                            hit_rows = subset.loc[reached].sort_values("_Reached At", ascending=False)
-                            st.markdown(f"**🎯 Target reached — {len(hit_rows)}**")
-                            if hit_rows.empty:
-                                st.caption("None yet.")
-                            else:
-                                _simple_table(hit_rows, reached_columns, {
-                                    "Reached At (Pacific)": st.column_config.TextColumn(
-                                        "Reached At (Pacific)", help="The first candle since it aligned that touched the target.",
-                                    ),
-                                    "Target From Aligned": st.column_config.TextColumn(
-                                        "$ at Target" if stocks else "Pips at Target",
-                                        help="What closing at the target made, from the aligned price.",
-                                    ),
-                                })
+                            week = pd.DataFrame([e for e in (mtf_saved.get("stretches") or []) if e["state"] == group])
+                            render_stretch_tables(week, "Aligned", daily=False, stocks=stocks)
                             with st.expander("More details: grade, best entry, target and stop"):
                                 st.dataframe(shown, hide_index=True, use_container_width=True, column_config=config)
                         else:
@@ -4307,78 +4403,51 @@ def render_single_chart(timeframe: str) -> None:
                  else f"{cfg.get('period')} of {cfg.get('interval')} candles")
     st.caption(f"The {timeframe} chart's read on its own, refreshed every 2 minutes. "
                f"{timeframe} chart: {chart_set} (set in the sidebar). "
-               f"Since = when the {timeframe} chart began this read; Pips = price now against the price then.")
+               f"Since = when the {timeframe} chart began this read; Pips = price now against the price then. "
+               "The week's list covers as far back as the chart's period reaches (use 7d or more for a full week).")
     hourly_key = f"{timeframe.lower()}_only_results_{asset_class}"
     hourly_sig = repr((asset_class, tuple(sorted((k, repr(v)) for k, v in cfg.items()))))
     hourly_prev = st.session_state.get(hourly_key)
     hourly_due = (hourly_prev is None or hourly_prev.get("signature") != hourly_sig
                   or time.time() - hourly_prev.get("at", 0) >= MTF_REFRESH_SECONDS - 10)
     if st.button(f"Scan {timeframe} now", key=f"{timeframe.lower()}_run_{asset_class}", use_container_width=True) or hourly_due:
-        h_rows, progress = [], st.progress(0)
+        h_rows, h_stretches, progress = [], [], st.progress(0)
         universe = sorted(current_universe)
         for n, sym in enumerate(universe):
             try:
                 r = scan_hourly_only(sym, cfg, timeframe)
                 if r is not None:
                     h_rows.append(r)
+                h_stretches.extend(single_chart_stretches(sym, cfg, timeframe))
             except Exception as exc:  # noqa: BLE001
                 st.caption(f"{sym}: {exc}")
             progress.progress((n + 1) / max(1, len(universe)))
         progress.empty()
-        st.session_state[hourly_key] = {"signature": hourly_sig, "rows": h_rows, "at": time.time(),
+        st.session_state[hourly_key] = {"signature": hourly_sig, "rows": h_rows, "stretches": h_stretches, "at": time.time(),
                                         "timestamp": pd.Timestamp.now(tz=PACIFIC).strftime("%Y-%m-%d %H:%M:%S %Z")}
     hourly_saved = st.session_state.get(hourly_key)
     if hourly_saved and hourly_saved["rows"]:
         st.caption(f"Last scan: {hourly_saved['timestamp']}")
         hdf = pd.DataFrame(hourly_saved["rows"])
         stocks_h = asset_class == "Stocks"
-
-        def _h_tone(v):
-            t = str(v).strip()
-            if t == "BUY" or (t.startswith("+") and t not in ("+0.0 pips", "+$0.00")):
-                return "color: #16a34a; font-weight: 600"
-            if t == "SELL" or t.startswith(("−", "-")):
-                return "color: #dc2626; font-weight: 600"
-            return ""
-
-        def _h_table(frame, cols):
-            tone = [c for c in ("Side", "Pips", "Target Pips") if c in cols]
-            try:
-                styled = frame[cols].style.map(_h_tone, subset=tone)
-            except AttributeError:  # pandas < 2.1
-                styled = frame[cols].style.applymap(_h_tone, subset=tone)
-            st.dataframe(styled, hide_index=True, use_container_width=True, column_config={
-                "Price Then": st.column_config.TextColumn("Price Then", help=f"The price when the {timeframe} chart began this read."),
-                "Pips": st.column_config.TextColumn("$" if stocks_h else "Pips", help="Price now against the price then."),
-                "Target Pips": st.column_config.TextColumn("Target $" if stocks_h else "Target Pips",
-                                                           help=f"The {timeframe} chart's target against the price then."),
-                "Reached At (Pacific)": st.column_config.TextColumn("Reached At (Pacific)",
-                                                                    help="First candle after it began that touched the target."),
-            })
-
-        open_cols = ["Symbol", "Side", "Since (Pacific)", "Price Then", "Price Now", "Pips", "Target Price", "Target Pips"]
-        hit_cols = ["Symbol", "Side", "Since (Pacific)", "Price Then", "Target Price", "Reached At (Pacific)", "Target Pips", "Price Now"]
+        week = pd.DataFrame(hourly_saved.get("stretches") or [])
         groups = (("Long favored", "🟢 Long favored"), ("Short favored", "🔴 Short favored"),
                   ("Watch", "🟡 Watch"), ("WAIT", "⚪ WAIT"))
         pick = lambda g: hdf[hdf["Read"].isin(["Buy Watch", "Sell Watch"])] if g == "Watch" else hdf[hdf["Read"].eq(g)]
         h_tabs = st.tabs([f"{label} ({len(pick(g))})" for g, label in groups])
         for h_tab, (g, label) in zip(h_tabs, groups):
             with h_tab:
-                part = pick(g).sort_values(["_since", "Symbol"], ascending=[False, True], na_position="last")
-                if part.empty:
-                    st.info(f"No {label.split(' ', 1)[1].lower()} symbols in this scan.")
-                elif g == "WAIT":
-                    st.dataframe(part[["Symbol", "Price Now"]], hide_index=True, use_container_width=True)
-                else:
-                    reached = part["_reached"].notna()
-                    st.markdown(f"**⏳ Target not reached yet — {int((~reached).sum())}**")
-                    if (~reached).any():
-                        _h_table(part.loc[~reached], open_cols + (["Read"] if g == "Watch" else []))
-                    st.markdown(f"**🎯 Target reached — {int(reached.sum())}**")
-                    if reached.any():
-                        _h_table(part.loc[reached].sort_values("_reached", ascending=False), hit_cols + (["Read"] if g == "Watch" else []))
+                if g == "WAIT":
+                    part = pick(g)
+                    if part.empty:
+                        st.info("No WAIT symbols in this scan.")
                     else:
-                        st.caption("None yet.")
+                        st.dataframe(part[["Symbol", "Price Now"]], hide_index=True, use_container_width=True)
+                    continue
+                states = ["Buy Watch", "Sell Watch"] if g == "Watch" else [g]
+                mine = week[week["state"].isin(states)] if not week.empty else week
+                render_stretch_tables(mine, "Since", daily=timeframe == "Daily", stocks=stocks_h, show_read=g == "Watch",
+                                      title=label.split(" ", 1)[1])
 
 
 with tab_hourly:
