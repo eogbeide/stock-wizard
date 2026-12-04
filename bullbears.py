@@ -3941,7 +3941,7 @@ def render_stretch_tables(week: pd.DataFrame, word: str, daily: bool, stocks: bo
         on = pd.isna(e["end"])
         rows.append({
             "Symbol": s, "Side": "BUY" if sg > 0 else "SELL", "Read": e["state"],
-            "Since": ("on at the week's open · " if e["before"] else "") + when(e["start"]),
+            "Since": when(e["start"]),
             "Status": "on now" if on else "ended " + when(e["end"]),
             "Price Then": fmt_price(s, e["then"]),
             "Ended": "still on" if on else when(e["end"]),
@@ -3977,11 +3977,17 @@ def render_stretch_tables(week: pd.DataFrame, word: str, daily: bool, stocks: bo
         st.dataframe(styled, hide_index=True, use_container_width=True, column_config=config)
 
     read = ["Read"] if show_read else []
-    if full_week:   # every one of the week: on now or ended, including those on at the open
+    if full_week:   # every one that began this week, on now or ended
+        old = int(t["_old"].sum())
+        t = t[~t["_old"]]
         on_now = int(t["_on"].sum())
-        st.markdown(f"**📅 {title or word} this week — {len(t)}** ({on_now} on now; newest first)")
-        st.caption("Measured from the price when it began (the open of a candle still forming; the price at the "
-                   "week's open for those already on then). How the alert trades did: see the Trades tab.")
+        st.markdown(f"**📅 {title or word} this week — {len(t)}** (began after the week's open; {on_now} on now; newest first)")
+        st.caption((f"{old} already on when the week opened are left out. " if old else "")
+                   + "Measured from the price when it began (the open of the day while that day's candle is still "
+                   "forming). How the alert trades did: see the Trades tab.")
+        if t.empty:
+            st.caption("None began this week yet.")
+            return
         show(t, ["Symbol", "Side"] + read + ["Since", "Price Then", "Status", "Price Now", "Now",
                                              "Target Price", "Target", "Target Reached"])
         return
@@ -4194,11 +4200,13 @@ with tab_alignment:
             "When a symbol newly turns Buy Favored (or Sell Favored) on both the Daily and the "
             "intraday chart (2-hour candles for Forex, 1-hour for Stocks), the Stock Wizard server "
             "watches for the price to come back to the best entry, that chart's 30 EMA, within the "
-            "next 8 candles. You get one email when the entry price is reached (buy or sell now), "
+            "next 8 candles. You get an email as soon as they align, with the best entry for a limit order "
+            "and the time to cancel it if it isn't filled, then one when the entry price is reached, "
             "then one when to close: on Forex a trailing stop of 0.10% of the price or the charts no "
             "longer agreeing (no take-profit, so winners can run past the target); stocks also close "
             "at the target. Forex alerts go out only for ⭐⭐ Strong and ⭐⭐⭐ Best setups, never for "
-            "HKDJPY or USDHKD, and warn when several open trades bet on the same currency. "
+            "HKDJPY or USDHKD, and warn when several open trades bet on the same currency. A separate email says "
+            "when a Daily chart turns Buy or Sell Favored (after the daily close; for planning, not tested). "
             "Forex is checked every 15 minutes on weekdays, Stocks while the US market is open. "
             "To see the same charts here, set Hourly chart period to 90d and Hourly bar interval "
             "to 2h for Forex (30d and 60m for Stocks)."
@@ -4529,7 +4537,7 @@ def render_single_chart(timeframe: str) -> None:
     st.caption(f"The {timeframe} chart's read on its own, refreshed every 2 minutes. "
                f"{timeframe} chart: {chart_set} (set in the sidebar). "
                f"Since = when the {timeframe} chart began this read; Pips = price now against the price then. "
-               "The week's list covers as far back as the chart's period reaches (use 7d or more for a full week).")
+               "Only reads that began after the week's open are listed.")
     hourly_key = f"{timeframe.lower()}_only_results_{asset_class}"
     hourly_sig = repr((asset_class, tuple(sorted((k, repr(v)) for k, v in cfg.items()))))
     hourly_prev = st.session_state.get(hourly_key)
