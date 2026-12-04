@@ -3979,51 +3979,7 @@ def render_stretch_tables(week: pd.DataFrame, word: str, daily: bool, stocks: bo
         st.caption("None right now.")
     else:
         show(now_rows, ["Symbol", "Side"] + read + ["Since", "Price Then", "Price Now", "Now", "Target Price", "Target", "Target Reached"])
-    # This week: one row per symbol and side, newest first alignment on top.
-    weekly = []
-    for (sym, side, rd), g in week.groupby(["Symbol", "sg", "state"], sort=False):
-        g = g.sort_values("start")
-        first, last = g.iloc[0], g.iloc[-1]
-        on = pd.isna(last["end"])
-        reached, with_target = int(g["reached"].notna().sum()), int(np.isfinite(g["target"]).sum())
-        weekly.append({
-            "Symbol": sym, "Side": "BUY" if side > 0 else "SELL", "Read": rd,
-            "First": ("before the week opened · " if first["before"] else "") + when(first["start"]),
-            "Price Then": fmt_price(sym, first["then"]),
-            "Times": len(g),
-            "Status": "still on" if on else "ended " + when(last["end"]),
-            "Price Now": fmt_price(sym, last["now"]),
-            "Now": _pips_or_dollars(sym, side * (last["now"] - first["then"]) / pip_size(sym)),
-            "Targets": f"{reached} of {with_target}" if with_target else "—",
-            "_first": pd.Timestamp(first["start"]), "_now": side * (last["now"] - first["then"]) / pip_size(sym),
-            "_hit": reached, "_tgt": with_target, "_on": on,
-        })
-    w = pd.DataFrame(weekly).sort_values("_first", ascending=False)
-    opened = week_open(w["Symbol"].iloc[0], daily)
-    opened_txt = opened.strftime("%a %d %b") if daily else opened.tz_convert(PACIFIC).strftime("%a %d %b %H:%M %Z")
-    count = f"{len(w)} symbols" if w["Symbol"].is_unique else f"{len(w)} rows (a symbol can be on both sides)"
-    st.markdown(f"**📅 This week — {count}** (since the week opened, {opened_txt}; newest first)")
-    hit, with_target = int(w["_hit"].sum()), int(w["_tgt"].sum())
-    fmt_avg = lambda v: _pips_or_dollars("STOCK" if stocks else "FX=X", v) if np.isfinite(v) else "—"
-    st.caption(f"{len(w)} symbols, {int(w['Times'].sum())} times in all · still on {int(w['_on'].sum())} · "
-               f"targets reached {hit} of {with_target}" + (f" ({100 * hit / with_target:.0f}%)" if with_target else "")
-               + f" · in profit now (from the first price) {100 * (w['_now'] > 0).mean():.0f}%, average {fmt_avg(w['_now'].mean())}")
-    week_config = {
-        **config,
-        "First": st.column_config.TextColumn(f"First {word}" if word != "Since" else "First Since",
-                                             help="The first time this week (candle start); its price is Price Then."),
-        "Times": st.column_config.NumberColumn("Times", help="How many separate times this week (breaks under an hour don't count)."),
-        "Status": st.column_config.TextColumn("Status", help="Still on now, or when the last one ended."),
-        "Now": st.column_config.TextColumn(money, help="Price now against the price the first time this week."),
-        "Targets": st.column_config.TextColumn("Targets Reached", help="How many of this week's times reached the target noted then."),
-    }
-    cols = ["Symbol", "Side"] + read + ["First", "Price Then", "Times", "Status", "Price Now", "Now", "Targets"]
-    tone = [c for c in ("Side", "Now") if c in cols]
-    try:
-        styled = w[cols].style.map(_stretch_tone, subset=tone)
-    except AttributeError:  # pandas < 2.1
-        styled = w[cols].style.applymap(_stretch_tone, subset=tone)
-    st.dataframe(styled, hide_index=True, use_container_width=True, column_config=week_config)
+    st.caption("How the alert trades did, week by week: see the Trades tab.")
 
 
 def scan_multitimeframe_alignment(symbol: str, settings: dict) -> dict | None:
