@@ -3483,6 +3483,16 @@ def alert_grade(symbol: str, side: str, daily_row: dict, hourly_row: dict) -> st
     return f"{name} ({n}/3 · lines {lines}/4)"
 
 
+def _ago(ts) -> str:
+    """How long ago, for the time columns: '(25 min ago)', '(3 h 10 min ago)', '(2 d 4 h ago)'."""
+    mins = max(0, int((pd.Timestamp.now(tz="UTC") - pd.Timestamp(ts).tz_convert("UTC")).total_seconds() // 60))
+    if mins < 60:
+        return f"({mins} min ago)"
+    if mins < 24 * 60:
+        return f"({mins // 60} h {mins % 60} min ago)"
+    return f"({mins // 1440} d {mins % 1440 // 60} h ago)"
+
+
 def scan_multitimeframe_alignment(symbol: str, settings: dict) -> dict | None:
     """Use one independent chart-probability scan per timeframe for each symbol."""
     daily_cfg = _chart_timeframe_config(settings, "Daily")
@@ -3535,7 +3545,7 @@ def scan_multitimeframe_alignment(symbol: str, settings: dict) -> dict | None:
         if started is not None:
             when, start_price, capped, favored, just = started
             fmt = lambda t: pd.Timestamp(t).tz_convert(PACIFIC).strftime("%a %d %b %H:%M")
-            since_fields["Aligned Since (Pacific)"] = ("before " if capped else "") + fmt(when)
+            since_fields["Aligned Since (Pacific)"] = ("before " if capped else "") + fmt(when) + " " + _ago(when)
             since_fields["Aligned Price"] = fmt_price(symbol, start_price)
             since_fields["_Aligned At"] = pd.Timestamp(when).tz_convert("UTC")
             tg = _trade_level_numbers(hourly_row.get("Target", ""))
@@ -3551,7 +3561,7 @@ def scan_multitimeframe_alignment(symbol: str, settings: dict) -> dict | None:
                         "Yes · " + fmt(since.index[int(hit.to_numpy().argmax())]) if hit.any() else "Not yet")
                     if hit.any():
                         reached_at = since.index[int(hit.to_numpy().argmax())]
-                        since_fields["Reached At (Pacific)"] = fmt(reached_at)
+                        since_fields["Reached At (Pacific)"] = fmt(reached_at) + " " + _ago(reached_at)
                         since_fields["_Reached At"] = pd.Timestamp(reached_at).tz_convert("UTC")
             if favored is None:
                 since_fields["Both Favored (Pacific)"] = "not yet"
