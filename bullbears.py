@@ -3181,7 +3181,7 @@ try:
     st_autorefresh(interval=MTF_REFRESH_SECONDS * 1000, key="mtf_autorefresh")
 except ImportError:
     pass
-tab_alignment, tab_daily, tab_chart = st.tabs(["MTF Alignment", "Daily", "Trading Chart"])
+tab_alignment, tab_trades, tab_daily, tab_chart = st.tabs(["MTF Alignment", "Trades", "Daily", "Trading Chart"])
 
 
 def _chart_timeframe_config(base_cfg: dict, timeframe: str) -> dict:
@@ -3519,6 +3519,103 @@ def _latest_prices(symbols: tuple) -> dict:
         if not d.empty:
             out[s] = safe_float(d["Close"].iloc[-1])
     return out
+
+
+@st.cache_data(ttl=110, show_spinner=False)
+def fetch_mtf_trades(market: str, weeks_back: int) -> dict:
+    """The email alerts' trades for one trading week, from the Stock Wizard server."""
+    import requests
+    r = requests.get("https://stock-wizard.onrender.com/api/mtf/trades",
+                     params={"market": market, "weeks_back": weeks_back}, timeout=90)
+    r.raise_for_status()
+    return r.json()
+
+
+def render_trades(market: str) -> None:
+    """The trades the email alerts entered, week by week from the market's open:
+    open ones with the result so far, closed ones with how they ended."""
+    st.subheader("Alert trades")
+    weeks = {0: "This week", 1: "Last week", 2: "2 weeks ago", 3: "3 weeks ago", 4: "4 weeks ago"}
+    weeks_back = st.radio("Week", list(weeks), format_func=weeks.get, horizontal=True, key=f"trades_week_{market}")
+    try:
+        with st.spinner("Loading the trades from the Stock Wizard server (up to a minute if it was asleep)..."):
+            data = fetch_mtf_trades(market, weeks_back)
+    except Exception as err:
+        st.warning(f"Couldn't load the trades from the Stock Wizard server: {err}")
+        return
+    opened = pd.Timestamp(data["week_open"]).tz_convert(PACIFIC)
+    trail = data.get("trail_pct")
+    st.caption(f"The trades the email alerts told you to enter (the entry price was reached), Daily + {data.get('timeframe')} "
+               f"charts, for the week from {opened.strftime('%a %d %b %H:%M %Z')} (the market's open)."
+               + (f" Exits: a trailing stop of {trail:.2f}% of the price, the chart's stop, or the charts no longer agreeing; "
+                  "no take-profit." if trail else " Exits: the chart's target or stop, or the charts no longer agreeing.")
+               + " Results are before spreads and fees. Trades before 4 Dec 2026 followed earlier rules.")
+    items = data.get("items") or []
+    if not items:
+        st.info("No alert trades this week yet." if weeks_back == 0 else "No alert trades that week.")
+        return
+    prices = _latest_prices(tuple(sorted({i["symbol"] for i in items})))
+    fmt = lambda t: pd.Timestamp(t).tz_convert(PACIFIC).strftime("%a %d %b %H:%M")
+    stars = {"Best": "⭐⭐⭐ Best", "Strong": "⭐⭐ Strong"}
+    def held(a, b):
+        mins = int((pd.Timestamp(b) - pd.Timestamp(a)).total_seconds() // 60)
+        return f"{mins // 60} h {mins % 60} min" if mins < 1440 else f"{mins // 1440} d {mins % 1440 // 60} h"
+    rows = []
+    for i in items:
+        s, sg = i["symbol"], (1 if i["side"] == "Bullish" else -1)
+        entry = i["limit_price"]
+        now = prices.get(s, np.nan)
+        out = i["exit"] if i["status"] == "closed" else now
+        res = sg * (out - entry) if out is not None and np.isfinite(out) else np.nan
+        rows.append({
+            "Symbol": s, "Side": "BUY" if sg > 0 else "SELL", "Grade": stars.get(i.get("grade"), i.get("grade") or "—"),
+            "status": i["status"],
+            "Set": fmt(i["signal_at"]) + " " + _ago(i["signal_at"]),
+            "Entered": fmt(i["filled_at"]) + " " + _ago(i["filled_at"]) if i.get("filled_at") else "—",
+            "Closed": fmt(i["closed_at"]) + " " + _ago(i["closed_at"]) if i.get("closed_at") else "—",
+            "Held": held(i["filled_at"], i.get("closed_at") or pd.Timestamp.now(tz="UTC")) if i.get("filled_at") else "—",
+            "Entry": fmt_price(s, entry), "Exit": fmt_price(s, i["exit"]) if i.get("exit") is not None else "—",
+            "Price Now": fmt_price(s, now) if np.isfinite(now) else "—",
+            "Result": _pips_or_dollars(s, res / pip_size(s)) if np.isfinite(res) else "—",
+            "Result %": f"{100 * res / entry:+.2f}%" if np.isfinite(res) else "—",
+            "How It Closed": i.get("reason") or "—",
+            "Stop": fmt_price(s, i["stop"]), "First Target": fmt_price(s, i["target"]),
+            "To Entry": _pips_or_dollars(s, abs(now - entry) / pip_size(s), unit=True).lstrip("+") if np.isfinite(now) else "—",
+            "_pct": 100 * res / entry if np.isfinite(res) else np.nan, "_pips": res / pip_size(s) if np.isfinite(res) else np.nan,
+        })
+    t = pd.DataFrame(rows)
+    done, live, wait = t[t.status == "closed"], t[t.status == "open"], t[t.status == "pending"]
+    entered = pd.concat([done, live])
+    if len(entered):
+        unit = "$" if market == "Stocks" else "pips"
+        avg = lambda v: _pips_or_dollars("STOCK" if market == "Stocks" else "FX=X", v)
+        st.markdown(
+            f"**{len(entered)} trades entered** · closed {len(done)}"
+            + (f": {int((done._pct > 0).sum())} won ({100 * (done._pct > 0).mean():.0f}%), total {done._pct.sum():+.2f}%, "
+               f"average {done._pct.mean():+.3f}% ({avg(done._pips.mean())} a trade)" if len(done) else "")
+            + (f" · open {len(live)}: {live._pct.sum():+.2f}% so far" if len(live) else ""))
+    def show(frame, cols, title):
+        st.markdown(title)
+        if frame.empty:
+            st.caption("None.")
+            return
+        tone = [c for c in ("Side", "Result", "Result %") if c in cols]
+        try:
+            styled = frame[cols].style.map(_stretch_tone, subset=tone)
+        except AttributeError:  # pandas < 2.1
+            styled = frame[cols].style.applymap(_stretch_tone, subset=tone)
+        st.dataframe(styled, hide_index=True, use_container_width=True, column_config={
+            "Result": st.column_config.TextColumn("$" if market == "Stocks" else "Pips",
+                                                  help="Exit (or the price now, for open trades) against the entry."),
+            "Held": st.column_config.TextColumn("Held", help="From the entry to the close (or until now)."),
+        })
+    show(live, ["Symbol", "Side", "Grade", "Entered", "Entry", "Price Now", "Result", "Result %", "Held", "Stop", "First Target"],
+         f"**🟢 Open — {len(live)}** (newest first)")
+    show(done, ["Symbol", "Side", "Grade", "Entered", "Closed", "Held", "Entry", "Exit", "Result", "Result %", "How It Closed"],
+         f"**🏁 Closed — {len(done)}** (newest first)")
+    if weeks_back == 0:
+        show(wait, ["Symbol", "Side", "Grade", "Set", "Entry", "Price Now", "To Entry"],
+             f"**⏳ Waiting for the entry price — {len(wait)}** (an email goes out if the price reaches it within 8 candles)")
 
 
 def render_mtf_history(market: str) -> None:
@@ -4509,3 +4606,6 @@ def render_single_chart(timeframe: str) -> None:
 
 with tab_daily:
     render_single_chart("Daily")
+
+with tab_trades:
+    render_trades(asset_class)
