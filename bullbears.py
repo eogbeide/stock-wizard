@@ -3181,7 +3181,7 @@ try:
     st_autorefresh(interval=MTF_REFRESH_SECONDS * 1000, key="mtf_autorefresh")
 except ImportError:
     pass
-tab_alignment, tab_chart = st.tabs(["MTF Alignment", "Trading Chart"])
+tab_alignment, tab_hourly, tab_chart = st.tabs(["MTF Alignment", "Hourly", "Trading Chart"])
 
 
 def _chart_timeframe_config(base_cfg: dict, timeframe: str) -> dict:
@@ -3600,6 +3600,62 @@ def render_mtf_history(market: str) -> None:
         "Target Reached (Pacific)": st.column_config.TextColumn(
             "Target Reached (Pacific)", help="First candle since it aligned that touched the target noted then."),
     })
+
+
+HOURLY_LABEL = {"BUY / Long favored": "Long favored", "SELL / Short favored": "Short favored",
+                "BUY Watch": "Buy Watch", "SELL Watch": "Sell Watch"}
+
+
+def scan_hourly_only(symbol: str, settings: dict) -> dict | None:
+    """The Hourly chart alone: its read now, since when it has read that (Favored
+    and Watch kept apart), the price then and now, and the chart's target."""
+    hourly_cfg = _chart_timeframe_config(settings, "Hourly")
+    data = fetch_market_ohlc(symbol, hourly_cfg["period"], hourly_cfg["interval"])
+    if data.empty or len(data) < max(60, hourly_cfg["trend_lookback"] // 2):
+        return None
+    df = prepare_indicators(data, hourly_cfg, symbol)
+    _, slope, _ = regression_line(df["Close"], hourly_cfg["trend_lookback"])
+    trade = classify_trade(symbol, df, slope, hourly_cfg)
+    read = probability_trade_read(trade)["Read"]
+    now = safe_float(df["Close"].iloc[-1])
+    row = {"Symbol": symbol, "Read": HOURLY_LABEL.get(read, "WAIT"), "Side": "—", "Since (Pacific)": "—",
+           "Price Then": "—", "Price Now": fmt_price(symbol, now), "Pips": "—", "Target Price": "—",
+           "Target Pips": "—", "Reached At (Pacific)": "—", "_since": pd.NaT, "_reached": pd.NaT}
+    side = _read_side(read)
+    if side is None:
+        return row
+    per_day = {"5m": 288, "15m": 96, "30m": 48, "60m": 24, "1h": 24, "2h": 12}.get(str(hourly_cfg.get("interval")), 96)
+    run = _side_run_start(symbol, hourly_cfg, side, 2 * per_day)
+    if run is None:
+        return row
+    _, _, capped, reads = run
+    same = []
+    for t, r in reads:          # newest first: the stretch with exactly this read
+        if r != read:
+            break
+        same.append(t)
+    since = same[-1] if same else df.index[-1]
+    capped = capped and len(same) == len(reads)
+    then = safe_float(data["Close"].loc[since]) if since in data.index else now
+    sg = 1 if side == "buy" else -1
+    fmt = lambda t: pd.Timestamp(t).tz_convert(PACIFIC).strftime("%a %d %b %H:%M")
+    row.update({
+        "Side": "BUY" if sg > 0 else "SELL",
+        "Since (Pacific)": ("before " if capped else "") + fmt(since) + " " + _ago(since),
+        "Price Then": fmt_price(symbol, then),
+        "Pips": "just turned" if pd.Timestamp(since) == df.index[-1] else _pips_or_dollars(symbol, sg * (now - then) / pip_size(symbol)),
+        "_since": pd.Timestamp(since).tz_convert("UTC"),
+    })
+    tg = _trade_level_numbers(trade.get("Target 1", ""))
+    if tg and sg * (tg[0] - then) > pip_size(symbol) / 2:
+        after = data.loc[data.index > since]
+        hit = after["High"] >= tg[0] if sg > 0 else after["Low"] <= tg[0]
+        row.update({"Target Price": fmt_price(symbol, tg[0]),
+                    "Target Pips": _pips_or_dollars(symbol, sg * (tg[0] - then) / pip_size(symbol))})
+        if hit.any():
+            at = after.index[int(hit.to_numpy().argmax())]
+            row.update({"Reached At (Pacific)": fmt(at) + " " + _ago(at), "_reached": pd.Timestamp(at).tz_convert("UTC")})
+    return row
 
 
 def scan_multitimeframe_alignment(symbol: str, settings: dict) -> dict | None:
@@ -4181,3 +4237,81 @@ with tab_alignment:
 
 
 # Removed unused tab_rules page to keep only Trading Chart and MTF Alignment.
+
+
+with tab_hourly:
+    st.subheader("Hourly chart only")
+    st.caption("The Hourly chart's read on its own (no Daily check), refreshed every 2 minutes. "
+               f"Hourly chart: {cfg.get('period')} of {cfg.get('interval')} candles (set in the sidebar). "
+               "Since = when the Hourly chart began this read; Pips = price now against the price then.")
+    hourly_key = f"hourly_only_results_{asset_class}"
+    hourly_sig = repr((asset_class, tuple(sorted((k, repr(v)) for k, v in cfg.items()))))
+    hourly_prev = st.session_state.get(hourly_key)
+    hourly_due = (hourly_prev is None or hourly_prev.get("signature") != hourly_sig
+                  or time.time() - hourly_prev.get("at", 0) >= MTF_REFRESH_SECONDS - 10)
+    if st.button("Scan Hourly now", key=f"hourly_run_{asset_class}", use_container_width=True) or hourly_due:
+        h_rows, progress = [], st.progress(0)
+        universe = sorted(current_universe)
+        for n, sym in enumerate(universe):
+            try:
+                r = scan_hourly_only(sym, cfg)
+                if r is not None:
+                    h_rows.append(r)
+            except Exception as exc:  # noqa: BLE001
+                st.caption(f"{sym}: {exc}")
+            progress.progress((n + 1) / max(1, len(universe)))
+        progress.empty()
+        st.session_state[hourly_key] = {"signature": hourly_sig, "rows": h_rows, "at": time.time(),
+                                        "timestamp": pd.Timestamp.now(tz=PACIFIC).strftime("%Y-%m-%d %H:%M:%S %Z")}
+    hourly_saved = st.session_state.get(hourly_key)
+    if hourly_saved and hourly_saved["rows"]:
+        st.caption(f"Last scan: {hourly_saved['timestamp']}")
+        hdf = pd.DataFrame(hourly_saved["rows"])
+        stocks_h = asset_class == "Stocks"
+
+        def _h_tone(v):
+            t = str(v).strip()
+            if t == "BUY" or (t.startswith("+") and t not in ("+0.0 pips", "+$0.00")):
+                return "color: #16a34a; font-weight: 600"
+            if t == "SELL" or t.startswith(("−", "-")):
+                return "color: #dc2626; font-weight: 600"
+            return ""
+
+        def _h_table(frame, cols):
+            tone = [c for c in ("Side", "Pips", "Target Pips") if c in cols]
+            try:
+                styled = frame[cols].style.map(_h_tone, subset=tone)
+            except AttributeError:  # pandas < 2.1
+                styled = frame[cols].style.applymap(_h_tone, subset=tone)
+            st.dataframe(styled, hide_index=True, use_container_width=True, column_config={
+                "Price Then": st.column_config.TextColumn("Price Then", help="The price when the Hourly chart began this read."),
+                "Pips": st.column_config.TextColumn("$" if stocks_h else "Pips", help="Price now against the price then."),
+                "Target Pips": st.column_config.TextColumn("Target $" if stocks_h else "Target Pips",
+                                                           help="The Hourly chart's target against the price then."),
+                "Reached At (Pacific)": st.column_config.TextColumn("Reached At (Pacific)",
+                                                                    help="First candle after it began that touched the target."),
+            })
+
+        open_cols = ["Symbol", "Side", "Since (Pacific)", "Price Then", "Price Now", "Pips", "Target Price", "Target Pips"]
+        hit_cols = ["Symbol", "Side", "Since (Pacific)", "Price Then", "Target Price", "Reached At (Pacific)", "Target Pips", "Price Now"]
+        groups = (("Long favored", "🟢 Long favored"), ("Short favored", "🔴 Short favored"),
+                  ("Watch", "🟡 Watch"), ("WAIT", "⚪ WAIT"))
+        pick = lambda g: hdf[hdf["Read"].isin(["Buy Watch", "Sell Watch"])] if g == "Watch" else hdf[hdf["Read"].eq(g)]
+        h_tabs = st.tabs([f"{label} ({len(pick(g))})" for g, label in groups])
+        for h_tab, (g, label) in zip(h_tabs, groups):
+            with h_tab:
+                part = pick(g).sort_values(["_since", "Symbol"], ascending=[False, True], na_position="last")
+                if part.empty:
+                    st.info(f"No {label.split(' ', 1)[1].lower()} symbols in this scan.")
+                elif g == "WAIT":
+                    st.dataframe(part[["Symbol", "Price Now"]], hide_index=True, use_container_width=True)
+                else:
+                    reached = part["_reached"].notna()
+                    st.markdown(f"**⏳ Target not reached yet — {int((~reached).sum())}**")
+                    if (~reached).any():
+                        _h_table(part.loc[~reached], open_cols + (["Read"] if g == "Watch" else []))
+                    st.markdown(f"**🎯 Target reached — {int(reached.sum())}**")
+                    if reached.any():
+                        _h_table(part.loc[reached].sort_values("_reached", ascending=False), hit_cols + (["Read"] if g == "Watch" else []))
+                    else:
+                        st.caption("None yet.")
