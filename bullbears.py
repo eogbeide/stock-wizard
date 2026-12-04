@@ -3487,7 +3487,7 @@ def alert_grade(symbol: str, side: str, daily_row: dict, hourly_row: dict) -> st
         + int(sg * safe_float(hourly_row.get("NTD")) > 0)
     lines = sum(sg * safe_float(row.get(k)) > 0 for row in (daily_row, hourly_row) for k in ("Price Slope", "NTD Slope"))
     strong, four = n >= 2, lines == 4
-    name = "⭐⭐⭐ Best" if strong and four else "⭐ Good" if strong or four else "Standard"
+    name = "⭐⭐⭐ Best" if strong and four else "⭐⭐ Strong" if strong else "Standard"
     return f"{name} ({n}/3 · lines {lines}/4)"
 
 
@@ -4127,8 +4127,10 @@ with tab_alignment:
             "intraday chart (2-hour candles for Forex, 1-hour for Stocks), the Stock Wizard server "
             "watches for the price to come back to the best entry, that chart's 30 EMA, within the "
             "next 8 candles. You get one email when the entry price is reached (buy or sell now), "
-            "then one when to close: on Forex the 20-pip trailing stop or the charts no longer agreeing "
-            "(no take-profit, so winners can run past the target); stocks also close at the target. "
+            "then one when to close: on Forex a trailing stop of 0.10% of the price or the charts no "
+            "longer agreeing (no take-profit, so winners can run past the target); stocks also close "
+            "at the target. Forex alerts go out only for ⭐⭐ Strong and ⭐⭐⭐ Best setups, never for "
+            "HKDJPY or USDHKD, and warn when several open trades bet on the same currency. "
             "Forex is checked every 15 minutes on weekdays, Stocks while the US market is open. "
             "To see the same charts here, set Hourly chart period to 90d and Hourly bar interval "
             "to 2h for Forex (30d and 60m for Stocks)."
@@ -4298,8 +4300,9 @@ with tab_alignment:
                                     help="Forex only. Signals (x/3): Daily ADX at least 25, Hourly S/R Reversal and "
                                          "Hourly NTD on the trade's side of 0.0 (below 0 for a SELL); 2 or 3 = Strong. "
                                          "Lines (x/4): the price and NTD trend lines, Daily and Hourly, sloping the trade's way. "
-                                         "Best = Strong and 4/4 lines: +20.5 pips a trade, 65% in profit (2-hour backtest); "
-                                         "Good = one of the two, about +8.5, 51%; Standard +7.7, 47%. "
+                                         "Best = Strong and 4/4 lines. The email alerts only go out for Strong and Best "
+                                         "(on the most recent 40% of the 2-hour backtest: Strong +0.081% a trade, 56% in "
+                                         "profit; Best +0.084%, 59%; all setups +0.053%, 49%). "
                                          "Matches the email alerts when the Hourly chart is 90d / 2h.",
                                 ),
                                 "Aligned Since (Pacific)": st.column_config.TextColumn(
