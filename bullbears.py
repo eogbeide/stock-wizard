@@ -3660,15 +3660,14 @@ with tab_alignment:
     )
     with st.expander("📧 Email alerts — new MTF alignments", expanded=False):
         st.write(
-            "Emails are sent automatically by the Stock Wizard server when a symbol newly "
-            "turns Buy Favored (or Sell Favored) on both the Daily and the intraday chart: "
-            "2-hour candles for Forex, 1-hour for Stocks. The email gives a limit order at "
-            "that chart's 30 EMA, good for the next 8 candles, "
-            "then tells you when it fills, when to cancel it, and when to close "
-            "(target reached, stop hit, or the charts stop agreeing). "
-            "Forex is checked every 15 minutes on weekdays, Stocks while the US market is open; "
-            "at most 12 new-setup emails a day (⭐⭐⭐ Best setups always go). To see the same charts here, set Hourly chart "
-            "period to 90d and Hourly bar interval to 2h for Forex (30d and 60m for Stocks)."
+            "When a symbol newly turns Buy Favored (or Sell Favored) on both the Daily and the "
+            "intraday chart (2-hour candles for Forex, 1-hour for Stocks), the Stock Wizard server "
+            "watches for the price to come back to the best entry, that chart's 30 EMA, within the "
+            "next 8 candles. You get one email when the entry price is reached (buy or sell now), "
+            "then one when to close (target reached, stop hit, or the charts stop agreeing). "
+            "Forex is checked every 15 minutes on weekdays, Stocks while the US market is open. "
+            "To see the same charts here, set Hourly chart period to 90d and Hourly bar interval "
+            "to 2h for Forex (30d and 60m for Stocks)."
         )
         if st.button("Check email alignments now", key="mtf_email_check_now"):
             try:
@@ -3685,11 +3684,15 @@ with tab_alignment:
                         if v.get("error"):
                             st.error(f"{m}: {v['error']}")
                             continue
-                        new = ", ".join(v.get("new") or []) or "none"
-                        status = {"sent": "email sent", "nothing new": "no new alignments",
+                        sent = ", ".join(v.get("items") or []) or "none"
+                        watching = ", ".join(v.get("watching") or [])
+                        status = {"sent": "email sent", "nothing new": "nothing to email",
+                                  "nothing to email": "nothing to email",
                                   "daily email limit": "daily email limit reached"}.get(v.get("status"), v.get("status", ""))
-                        st.caption(f"{m}: {v.get('aligned', 0)} of {v.get('symbols', 0)} aligned now · {status} · new: {new} "
-                                   f"(checked {str(v.get('at', ''))[:16].replace('T', ' ')} UTC)")
+                        st.caption(f"{m}: {v.get('aligned', 0)} of {v.get('symbols', 0)} aligned now · "
+                                   f"waiting for the entry: {v.get('pending', 0)} · in a trade: {v.get('open', 0)} · {status} · "
+                                   f"emailed: {sent}" + (f" · new to watch: {watching}" if watching else "")
+                                   + f" (checked {str(v.get('at', ''))[:16].replace('T', ' ')} UTC)")
             except Exception as alert_error:
                 st.error(f"Couldn't reach the Stock Wizard server: {alert_error}")
 
