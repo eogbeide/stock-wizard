@@ -7,6 +7,7 @@
 # (UPDATED) Chart trade instruction box is moved outside the plot area so it does not block candles/indicators.
 # (UPDATED) Symbol lists and scanner tables are alphabetized; Buy/Sell List is split into Daily and Hourly tables.
 
+import gc
 import math
 import time
 from datetime import datetime
@@ -380,7 +381,7 @@ def ensure_pacific_index(df_or_series):
     return out.sort_index()
 
 
-@st.cache_data(ttl=120, show_spinner=False)
+@st.cache_data(ttl=120, max_entries=300, show_spinner=False)
 def fetch_market_ohlc(symbol: str, period: str = "5d", interval: str = "15m") -> pd.DataFrame:
     """Fetch real trading bars only. Do not forward-fill weekend/closure gaps."""
     two_hour = interval == "2h"   # Yahoo has no 2-hour bars: pair up 1-hour bars on even UTC hours
@@ -3174,11 +3175,15 @@ def render_tradingview_style_chart(symbol: str, df: pd.DataFrame, timeframe: str
 
 
 # MTF Alignment is the first (default) tab; the page reloads every 2 minutes and the
-# alignment scan reruns itself when its results are older than MTF_REFRESH_SECONDS.
+# scans (shared by every visitor, see run_mtf_scan) rerun when older than MTF_REFRESH_SECONDS.
+# The reloads stop after an hour without a click, so forgotten browser tabs don't keep
+# the app busy (Streamlit Cloud's memory limit, Dec 2026).
 MTF_REFRESH_SECONDS = 120
+AUTO_REFRESH_LIMIT = 30
 try:
     from streamlit_autorefresh import st_autorefresh
-    st_autorefresh(interval=MTF_REFRESH_SECONDS * 1000, key="mtf_autorefresh")
+    if st_autorefresh(interval=MTF_REFRESH_SECONDS * 1000, limit=AUTO_REFRESH_LIMIT, key="mtf_autorefresh") >= AUTO_REFRESH_LIMIT:
+        st.info("Auto-refresh paused after an hour. Reload the page to resume it.")
 except ImportError:
     pass
 tab_alignment, tab_trades, tab_daily, tab_chart = st.tabs(["MTF Alignment", "Trades", "Daily", "Trading Chart"])
@@ -3821,7 +3826,7 @@ def chart_read_history(symbol: str, time_cfg: dict, since: pd.Timestamp) -> pd.D
             if not last:
                 store[t] = got
         rows.append((t, *got))
-    if len(store) > 20000:   # keep the shared store small
+    if len(store) > 3000:   # keep the shared store small
         for t in [t for t in store if t < start]:
             del store[t]
     h = pd.DataFrame(rows, columns=["t", "read", "target"]).set_index("t")
@@ -4187,6 +4192,46 @@ def scan_multitimeframe_alignment(symbol: str, settings: dict) -> dict | None:
     }
 
 
+@st.cache_data(ttl=MTF_REFRESH_SECONDS - 10, max_entries=6, show_spinner="Comparing Daily and Hourly for each symbol…")
+def run_mtf_scan(symbols: tuple, settings: dict, signature: str) -> dict:
+    """The alignment scan, done once every 2 minutes for all visitors with the same settings."""
+    rows, errors, insufficient, stretches = [], [], [], []
+    for mtf_symbol in symbols:
+        try:
+            stretches.extend(alignment_stretches(mtf_symbol, settings))
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"{mtf_symbol} (week): {exc}")
+        try:
+            result = scan_multitimeframe_alignment(mtf_symbol, settings)
+            if result is None:
+                insufficient.append(mtf_symbol)
+            else:
+                rows.append(result)
+        except Exception as exc:
+            errors.append(f"{mtf_symbol}: {exc}")
+    gc.collect()
+    return {"signature": signature, "rows": rows, "errors": errors, "insufficient": insufficient,
+            "stretches": stretches, "at": time.time(),
+            "timestamp": pd.Timestamp.now(tz=PACIFIC).strftime("%Y-%m-%d %H:%M:%S %Z")}
+
+
+@st.cache_data(ttl=MTF_REFRESH_SECONDS - 10, max_entries=4, show_spinner="Reading each symbol's chart…")
+def run_single_chart_scan(universe: tuple, settings: dict, timeframe: str, signature: str) -> dict:
+    """One chart's scan (the Daily tab), done once every 2 minutes for all visitors."""
+    h_rows, h_stretches, errors = [], [], []
+    for sym in universe:
+        try:
+            r = scan_hourly_only(sym, settings, timeframe)
+            if r is not None:
+                h_rows.append(r)
+            h_stretches.extend(single_chart_stretches(sym, settings, timeframe))
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"{sym}: {exc}")
+    gc.collect()
+    return {"signature": signature, "rows": h_rows, "stretches": h_stretches, "errors": errors, "at": time.time(),
+            "timestamp": pd.Timestamp.now(tz=PACIFIC).strftime("%Y-%m-%d %H:%M:%S %Z")}
+
+
 with tab_alignment:
     st.subheader(f"{asset_class} — Daily / Hourly Signal Alignment")
     st.caption(
@@ -4248,43 +4293,13 @@ with tab_alignment:
     ))
     mtf_key = f"mtf_alignment_results_{asset_class}"
 
-    mtf_prev = st.session_state.get(mtf_key)
-    mtf_due = (mtf_prev is None or mtf_prev.get("signature") != mtf_cfg_sig
-               or time.time() - mtf_prev.get("at", 0) >= MTF_REFRESH_SECONDS - 10)
     if st.button(
         "Scan Daily + Hourly Alignment now",
         type="primary", use_container_width=True,
         key=f"mtf_run_{asset_class}",
-    ) or mtf_due:
-        rows, errors, insufficient, stretches = [], [], [], []
-        progress = st.progress(0)
-        status = st.empty()
-        for idx, mtf_symbol in enumerate(mtf_symbols):
-            status.caption(f"Comparing {mtf_symbol} — Daily and Hourly")
-            try:
-                stretches.extend(alignment_stretches(mtf_symbol, cfg))
-            except Exception as exc:  # noqa: BLE001
-                errors.append(f"{mtf_symbol} (week): {exc}")
-            try:
-                result = scan_multitimeframe_alignment(mtf_symbol, cfg)
-                if result is None:
-                    insufficient.append(mtf_symbol)
-                else:
-                    rows.append(result)
-            except Exception as exc:
-                errors.append(f"{mtf_symbol}: {exc}")
-            progress.progress((idx + 1) / max(1, len(mtf_symbols)))
-        progress.empty()
-        status.empty()
-        st.session_state[mtf_key] = {
-            "signature": mtf_cfg_sig,
-            "rows": rows,
-            "errors": errors,
-            "insufficient": insufficient,
-            "stretches": stretches,
-            "timestamp": pd.Timestamp.now(tz=PACIFIC).strftime("%Y-%m-%d %H:%M:%S %Z"),
-            "at": time.time(),
-        }
+    ):
+        run_mtf_scan.clear()
+    st.session_state[mtf_key] = run_mtf_scan(tuple(sorted(mtf_symbols)), cfg, mtf_cfg_sig)
 
     mtf_saved = st.session_state.get(mtf_key)
     if mtf_saved is None:
@@ -4539,24 +4554,11 @@ def render_single_chart(timeframe: str) -> None:
                "Only reads that began after the week's open are listed.")
     hourly_key = f"{timeframe.lower()}_only_results_{asset_class}"
     hourly_sig = repr((asset_class, tuple(sorted((k, repr(v)) for k, v in cfg.items()))))
-    hourly_prev = st.session_state.get(hourly_key)
-    hourly_due = (hourly_prev is None or hourly_prev.get("signature") != hourly_sig
-                  or time.time() - hourly_prev.get("at", 0) >= MTF_REFRESH_SECONDS - 10)
-    if st.button(f"Scan {timeframe} now", key=f"{timeframe.lower()}_run_{asset_class}", use_container_width=True) or hourly_due:
-        h_rows, h_stretches, progress = [], [], st.progress(0)
-        universe = sorted(current_universe)
-        for n, sym in enumerate(universe):
-            try:
-                r = scan_hourly_only(sym, cfg, timeframe)
-                if r is not None:
-                    h_rows.append(r)
-                h_stretches.extend(single_chart_stretches(sym, cfg, timeframe))
-            except Exception as exc:  # noqa: BLE001
-                st.caption(f"{sym}: {exc}")
-            progress.progress((n + 1) / max(1, len(universe)))
-        progress.empty()
-        st.session_state[hourly_key] = {"signature": hourly_sig, "rows": h_rows, "stretches": h_stretches, "at": time.time(),
-                                        "timestamp": pd.Timestamp.now(tz=PACIFIC).strftime("%Y-%m-%d %H:%M:%S %Z")}
+    if st.button(f"Scan {timeframe} now", key=f"{timeframe.lower()}_run_{asset_class}", use_container_width=True):
+        run_single_chart_scan.clear()
+    st.session_state[hourly_key] = run_single_chart_scan(tuple(sorted(current_universe)), cfg, timeframe, hourly_sig)
+    for err in st.session_state[hourly_key].get("errors", []):
+        st.caption(err)
     hourly_saved = st.session_state.get(hourly_key)
     if hourly_saved and hourly_saved["rows"]:
         st.caption(f"Last scan: {hourly_saved['timestamp']}")
