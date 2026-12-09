@@ -3186,7 +3186,7 @@ try:
         st.info("Auto-refresh paused after an hour. Reload the page to resume it.")
 except ImportError:
     pass
-tab_alignment, tab_trades, tab_daily, tab_chart = st.tabs(["MTF Alignment", "Trades", "Daily", "Trading Chart"])
+tab_alignment, tab_trades, tab_paper, tab_daily, tab_chart = st.tabs(["MTF Alignment", "Trades", "Paper trades", "Daily", "Trading Chart"])
 
 
 def _chart_timeframe_config(base_cfg: dict, timeframe: str) -> dict:
@@ -3536,6 +3536,58 @@ def fetch_mtf_trades(market: str, weeks_back: int) -> dict:
     return r.json()
 
 
+@st.cache_data(ttl=110, show_spinner=False)
+def fetch_sr_paper() -> dict:
+    """The S/R turn-back paper trades, from the Stock Wizard server."""
+    import requests
+    r = requests.get("https://stock-wizard.onrender.com/api/sr/paper", params={"days": 120}, timeout=90)
+    r.raise_for_status()
+    return r.json()
+
+
+def render_paper() -> None:
+    """Paper trades of the S/R turn-back signal (Forex), kept by the server without emails."""
+    st.subheader("Paper trades — S/R turn-back (Forex)")
+    try:
+        with st.spinner("Loading the paper trades from the Stock Wizard server (up to a minute if it was asleep)..."):
+            data = fetch_sr_paper()
+    except Exception as err:
+        st.warning(f"Couldn't load the paper trades from the Stock Wizard server: {err}")
+        return
+    st.caption(f"Buy when the 2-hour S/R Reversal climbs back above -{data['level']:.2f} after being below it; sell when it "
+               f"falls back below +{data['level']:.2f} from above; only while the daily ADX is at least {data['daily_adx']:.0f}. "
+               f"Entry at that candle's close, out at the close of the {data['hold_bars']}th 2-hour candle (about 5 trading days). "
+               "One open trade per pair. No emails: this is being tested on live data before it may become an alert "
+               "(backtest Apr 2024 - Dec 2026: +25 pips a trade, 52% in profit, but uneven over time). "
+               "Pips are before spreads (about 1-2.5 pips a trade).")
+    items = data.get("items") or []
+    if not items:
+        st.info("No paper trades yet. Signals are rare (a few a week); the first ones will show here.")
+        return
+    rows = []
+    for t in items:
+        sg = 1 if t["side"] == "Bullish" else -1
+        px = t["exit"] if t["status"] == "closed" else t["last_price"]
+        pips = sg * (px - t["entry"]) / pip_size(t["symbol"]) if px is not None else np.nan
+        opened = pd.Timestamp(t["signal_at"]).tz_convert(PACIFIC)
+        rows.append({"Symbol": t["symbol"].replace("=X", ""), "Side": "Buy" if sg > 0 else "Sell",
+                     "Opened": f"{opened.strftime('%a %d %b %H:%M')} {_ago(opened)}",
+                     "Entry": fmt_price(t["symbol"], t["entry"]),
+                     "Now / Exit": fmt_price(t["symbol"], px) if px is not None else "",
+                     "Pips": round(pips, 1),
+                     "Status": "Open" if t["status"] == "open" else
+                               "Closed " + pd.Timestamp(t["closed_at"]).tz_convert(PACIFIC).strftime("%a %d %b %H:%M"),
+                     "Daily ADX": round(t["daily_adx"] or 0, 1)})
+    df = pd.DataFrame(rows)
+    closed = df[df["Status"] != "Open"]
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("Closed trades", len(closed))
+    c2.metric("In profit", f"{(closed['Pips'] > 0).mean() * 100:.0f}%" if len(closed) else "–")
+    c3.metric("Avg pips (closed)", f"{closed['Pips'].mean():+.1f}" if len(closed) else "–")
+    c4.metric("Open now", int((df["Status"] == "Open").sum()))
+    st.dataframe(df, hide_index=True, use_container_width=True)
+
+
 def render_trades(market: str) -> None:
     """The trades the email alerts entered, week by week from the market's open:
     open ones with the result so far, closed ones with how they ended."""
@@ -3554,7 +3606,8 @@ def render_trades(market: str) -> None:
                f"charts, for the week from {opened.strftime('%a %d %b %H:%M %Z')} (the market's open)."
                + (f" Exits: a trailing stop of {trail:.2f}% of the price, the chart's stop, or the charts no longer agreeing; "
                   "no take-profit." if trail else " Exits: the chart's target or stop, or the charts no longer agreeing.")
-               + " Results are before spreads and fees. Trades before 4 Dec 2026 followed earlier rules.")
+               + " Results are before spreads and fees. Trades before 4 Dec 2026 followed earlier rules;"
+               " from 8 Dec 2026 they are paper only (no emails).")
     items = data.get("items") or []
     if not items:
         st.info("No alert trades this week yet." if weeks_back == 0 else "No alert trades that week.")
@@ -4240,9 +4293,13 @@ with tab_alignment:
         "bias; Hourly provides suggested entry/target/stop levels for aligned symbols. "
         "Watch signals are NOT confirmed entries. Scores are not calibrated probabilities."
     )
-    with st.expander("📧 Email alerts — new MTF alignments", expanded=False):
+    with st.expander("📧 Email alerts — paused", expanded=False):
+        st.warning("Trade emails are paused (8 Dec 2026). A corrected backtest, which judges each fill only on "
+                   "what was known at the time, showed these alignment trades lose slightly on average. The "
+                   "server still follows them on paper (Trades tab), and the Paper trades tab follows a new "
+                   "signal before it may become an email.")
         st.write(
-            "When a symbol newly turns Buy Favored (or Sell Favored) on both the Daily and the "
+            "How the paused alerts worked: when a symbol newly turns Buy Favored (or Sell Favored) on both the Daily and the "
             "intraday chart (2-hour candles for Forex, 1-hour for Stocks), the Stock Wizard server "
             "watches for the price to come back to the best entry, that chart's 30 EMA, within the "
             "next 8 candles. You get an email as soon as they align, with the best entry for a limit order "
@@ -4589,3 +4646,6 @@ with tab_daily:
 
 with tab_trades:
     render_trades(asset_class)
+
+with tab_paper:
+    render_paper()
