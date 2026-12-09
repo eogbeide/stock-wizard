@@ -3651,7 +3651,7 @@ def run_daily95_scan(universe: tuple, settings: dict, level: float, timeframe: s
                 still = j == len(h) - 1
                 drop_t = None if still else h.index[j + 1]
                 drop_px = None if still else h["close"].iat[j + 1]
-                if first_today:
+                if first_today and not at_open:   # already there at the week's open: not actionable
                     now_px = h["close"].iat[-1]
                     now_rows.append({"Symbol": sym, "Side": side, "t": t, "then": then, "now": now_px, "at_open": at_open,
                                      "Pips": sg * (now_px - then) / pip, "Daily %": h[col].iat[-1], "still": still,
@@ -3696,7 +3696,8 @@ def render_daily95() -> None:
 
     sides = (("Buy", "🟢 Buy", "Long %"), ("Sell", "🔴 Sell", "Short %"))
     st.markdown(f"#### 🎯 Every turn to {level:.0f}% this week")
-    st.caption(f"Kept after they drop below {level:.0f}%, so every one can be judged (a table of only those still at "
+    st.caption(f"Only turns after the week's open (symbols already there at the open are left out). "
+               f"Kept after they drop below {level:.0f}%, so every one can be judged (a table of only those still at "
                f"{level:.0f}% would show just the winners). Pips now = price now against the price then; "
                f"Pips at drop = at the close of the hour it fell below {level:.0f}%.")
     for side, label, pct in sides:
@@ -3711,7 +3712,7 @@ def render_daily95() -> None:
                    " (before spreads)")
         frame = pd.DataFrame({
             "Symbol": part["Symbol"].str.replace("=X", "").to_numpy(),
-            "Turned 95%": [("Before the week's open" if o else when(t)) for t, o in zip(part["t"], part["at_open"])],
+            "Turned 95%": [when(t) for t in part["t"]],
             "Ago": [ago(t) for t in part["t"]],
             "Price then": [fmt_price(s_, v) for s_, v in zip(part["Symbol"], part["then"])],
             "Status": [f"🟢 Still at {level:.0f}%" if st_ else f"⚪ Dropped {when(d)}" for st_, d in zip(part["still"], part["drop_t"])],
