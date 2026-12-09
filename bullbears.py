@@ -3649,13 +3649,16 @@ def run_daily95_scan(universe: tuple, settings: dict, level: float, timeframe: s
                 while j + 1 < len(h) and on[j + 1]:
                     j += 1
                 still = j == len(h) - 1
+                drop_t = None if still else h.index[j + 1]
+                drop_px = None if still else h["close"].iat[j + 1]
+                if first_today:
+                    now_px = h["close"].iat[-1]
+                    now_rows.append({"Symbol": sym, "Side": side, "t": t, "then": then, "now": now_px, "at_open": at_open,
+                                     "Pips": sg * (now_px - then) / pip, "Daily %": h[col].iat[-1], "still": still,
+                                     "drop_t": drop_t, "drop_pips": None if still else sg * (drop_px - then) / pip})
                 if not at_open and first_today:
                     day_rows.append({"Symbol": sym, "Side": side, "Turned (UTC day)": t.normalize(), "t": t, "then": then,
                                      "end": end_px, "Day pips": sg * (end_px - then) / pip, "day_over": ended, "still": still})
-                if still:
-                    now_px = h["close"].iat[-1]
-                    now_rows.append({"Symbol": sym, "Side": side, "t": t, "then": then, "now": now_px, "at_open": at_open,
-                                     "Pips": sg * (now_px - then) / pip, "Daily %": h[col].iat[-1]})
     return {"now": now_rows, "days": day_rows, "errors": errors, "at": time.time(),
             "timestamp": pd.Timestamp.now(tz=PACIFIC).strftime("%Y-%m-%d %H:%M:%S %Z")}
 
@@ -3671,7 +3674,8 @@ def render_daily95() -> None:
     st.caption(f"The {tf} chart's Long % (Buy) or Short % (Sell) at {level:.0f}% or more, {how}. Turned = the hour it first "
                f"reached {level:.0f}%; Price then = that hour's close. A trading day ends at midnight UTC (4 pm Pacific), as the "
                "Daily chart's candles. Pips are before spreads. Refreshed every 2 minutes. "
-               "For tracking only: the backtest of buying at 95% on Daily + 2-hour lost money.")
+               "For tracking only: in backtests (Mar 2024 - Dec 2026, after spreads) a turn to 95% lost on average: "
+               "1-hour chart about -4 pips a trade held to the day end, 43% in profit; Daily + 2-hour also lost.")
     if st.button(f"Scan {tf} 95% now", key="d95_run", use_container_width=True):
         run_daily95_scan.clear()
     res = run_daily95_scan(tuple(sorted(current_universe)), cfg, level, tf)
@@ -3691,25 +3695,36 @@ def render_daily95() -> None:
         st.dataframe(styled, hide_index=True, use_container_width=True, column_config=config)
 
     sides = (("Buy", "🟢 Buy", "Long %"), ("Sell", "🔴 Sell", "Short %"))
-    st.markdown(f"#### 🎯 At {level:.0f}% now")
+    st.markdown(f"#### 🎯 Every turn to {level:.0f}% this week")
+    st.caption(f"Kept after they drop below {level:.0f}%, so every one can be judged (a table of only those still at "
+               f"{level:.0f}% would show just the winners). Pips now = price now against the price then; "
+               f"Pips at drop = at the close of the hour it fell below {level:.0f}%.")
     for side, label, pct in sides:
         part = now_df[now_df["Side"] == side].sort_values("t", ascending=False) if not now_df.empty else now_df
-        st.markdown(f"**{label} — {len(part)}** ({tf} {pct} at {level:.0f}%+, newest first)")
+        on = int(part["still"].sum()) if len(part) else 0
+        st.markdown(f"**{label} — {len(part)} turns, {on} still at {level:.0f}%** ({tf} {pct}, newest first)")
         if part.empty:
-            st.caption("None right now.")
+            st.caption("None this week.")
             continue
+        avg = part["Pips"].mean()
+        st.caption(f"In profit now: {(part['Pips'] > 0).mean() * 100:.0f}% · average {avg:+.1f} pips · total {part['Pips'].sum():+.0f} pips"
+                   " (before spreads)")
         frame = pd.DataFrame({
             "Symbol": part["Symbol"].str.replace("=X", "").to_numpy(),
             "Turned 95%": [("Before the week's open" if o else when(t)) for t, o in zip(part["t"], part["at_open"])],
             "Ago": [ago(t) for t in part["t"]],
             "Price then": [fmt_price(s_, v) for s_, v in zip(part["Symbol"], part["then"])],
+            "Status": [f"🟢 Still at {level:.0f}%" if st_ else f"⚪ Dropped {when(d)}" for st_, d in zip(part["still"], part["drop_t"])],
+            "Pips at drop": ["" if st_ else pips_txt(v) for st_, v in zip(part["still"], part["drop_pips"])],
             "Price now": [fmt_price(s_, v) for s_, v in zip(part["Symbol"], part["now"])],
             "Pips since": [pips_txt(v) for v in part["Pips"]],
             f"{pct} now": [f"{v:.0f}%" for v in part["Daily %"]]})
-        show(frame, ["Pips since"], {
+        show(frame, ["Pips at drop", "Pips since"], {
             "Turned 95%": st.column_config.TextColumn("Turned 95% (Pacific)", help=f"The hour the {tf} chart first reached {level:.0f}%."),
             "Price then": st.column_config.TextColumn("Price then", help="That hour's close."),
-            "Pips since": st.column_config.TextColumn("Pips since", help="Price now against the price then; positive = in the trade's favour.")})
+            "Pips since": st.column_config.TextColumn("Pips now", help="Price now against the price then; positive = in the trade's favour."),
+            "Status": st.column_config.TextColumn("Status", help=f"Still at {level:.0f}%, or when (Pacific) it fell below."),
+            "Pips at drop": st.column_config.TextColumn("Pips at drop", help=f"At the close of the hour it fell below {level:.0f}%.")})
 
     st.markdown(f"#### 📅 This week — pips by the end of the trading day")
     st.caption("Each turn to 95% since the week's open (the first one of the day per symbol and side; a dip to 94% and back "
