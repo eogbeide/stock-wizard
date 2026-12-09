@@ -3683,6 +3683,17 @@ def render_daily95() -> None:
         st.caption(err)
     st.caption(f"Last scan: {res['timestamp']}")
     now_df, days = pd.DataFrame(res["now"]), pd.DataFrame(res["days"])
+
+    def first_turns(d: pd.DataFrame) -> pd.DataFrame:
+        """One row per symbol and side: its first turn this week, with how many turns it had."""
+        if d.empty:
+            return d
+        d = d.sort_values("t").copy()
+        d["Turns"] = d.groupby(["Symbol", "Side"])["t"].transform("size")
+        return d.drop_duplicates(["Symbol", "Side"], keep="first")
+
+    if tf == "Daily":   # no duplicates on the Daily view (user, 9 Dec 2026)
+        now_df, days = first_turns(now_df), first_turns(days)
     when = lambda t: t.tz_convert(PACIFIC).strftime("%a %d %b, %H:%M")
     ago = lambda t: _ago(t).strip("()")
     pips_txt = lambda v: f"{v:+.1f} pips".replace("-", "−") if pd.notna(v) else ""
@@ -3699,11 +3710,13 @@ def render_daily95() -> None:
     st.caption(f"Only turns after the week's open (symbols already there at the open are left out). "
                f"Kept after they drop below {level:.0f}%, so every one can be judged (a table of only those still at "
                f"{level:.0f}% would show just the winners). Pips now = price now against the price then; "
-               f"Pips at drop = at the close of the hour it fell below {level:.0f}%.")
+               f"Pips at drop = at the close of the hour it fell below {level:.0f}%."
+               + (" Daily: one row per symbol, its first turn this week." if tf == "Daily" else ""))
     for side, label, pct in sides:
         part = now_df[now_df["Side"] == side].sort_values("t", ascending=False) if not now_df.empty else now_df
         on = int(part["still"].sum()) if len(part) else 0
-        st.markdown(f"**{label} — {len(part)} turns, {on} still at {level:.0f}%** ({tf} {pct}, newest first)")
+        unit = "symbols" if tf == "Daily" else "turns"
+        st.markdown(f"**{label} — {len(part)} {unit}, {on} still at {level:.0f}%** ({tf} {pct}, newest first)")
         if part.empty:
             st.caption("None this week.")
             continue
@@ -3720,6 +3733,8 @@ def render_daily95() -> None:
             "Price now": [fmt_price(s_, v) for s_, v in zip(part["Symbol"], part["now"])],
             "Pips since": [pips_txt(v) for v in part["Pips"]],
             f"{pct} now": [f"{v:.0f}%" for v in part["Daily %"]]})
+        if "Turns" in part:
+            frame["Turns this week"] = part["Turns"].to_numpy()
         show(frame, ["Pips at drop", "Pips since"], {
             "Turned 95%": st.column_config.TextColumn("Turned 95% (Pacific)", help=f"The hour the {tf} chart first reached {level:.0f}%."),
             "Price then": st.column_config.TextColumn("Price then", help="That hour's close."),
@@ -3737,7 +3752,7 @@ def render_daily95() -> None:
     for side, label, pct in sides:
         part = days[days["Side"] == side].sort_values("t", ascending=False)
         over = part[part["day_over"]]
-        st.markdown(f"**{label} — {len(part)} turns**")
+        st.markdown(f"**{label} — {len(part)} {'symbols' if tf == 'Daily' else 'turns'}**")
         if part.empty:
             st.caption("None this week.")
             continue
