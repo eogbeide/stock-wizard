@@ -3678,46 +3678,75 @@ def render_daily95() -> None:
     for err in res["errors"]:
         st.caption(err)
     st.caption(f"Last scan: {res['timestamp']}")
-    fmt_t = lambda t: f"{t.tz_convert(PACIFIC).strftime('%a %d %b %H:%M')} {_ago(t)}"
-    now_df = pd.DataFrame(res["now"])
-    st.markdown(f"**🎯 At {level:.0f}% now — {len(now_df)}** (newest first)")
-    if now_df.empty:
-        st.caption("None right now.")
-    else:
-        now_df = now_df.sort_values("t", ascending=False)
-        st.dataframe(pd.DataFrame({
-            "Symbol": now_df["Symbol"].str.replace("=X", ""), "Side": now_df["Side"],
-            "Turned 95% (Pacific)": [("At the week's open " if o else "") + fmt_t(t) for t, o in zip(now_df["t"], now_df["at_open"])],
-            "Price then": [fmt_price(s, v) for s, v in zip(now_df["Symbol"], now_df["then"])],
-            "Price now": [fmt_price(s, v) for s, v in zip(now_df["Symbol"], now_df["now"])],
-            "Pips": now_df["Pips"].round(1), f"{tf} % now": now_df["Daily %"].round(0)}),
-            hide_index=True, use_container_width=True)
-    days = pd.DataFrame(res["days"])
-    st.markdown("**📅 This week — each turn to 95% and the pips by the end of that trading day**")
-    st.caption("Only turns after the week's open, and the first turn of the day per symbol and side "
-               "(a dip to 94% and back the same day is not a new turn).")
+    now_df, days = pd.DataFrame(res["now"]), pd.DataFrame(res["days"])
+    when = lambda t: t.tz_convert(PACIFIC).strftime("%a %d %b, %H:%M")
+    ago = lambda t: _ago(t).strip("()")
+    pips_txt = lambda v: f"{v:+.1f} pips".replace("-", "−") if pd.notna(v) else ""
+
+    def show(frame: pd.DataFrame, tone: list[str], config: dict) -> None:
+        try:
+            styled = frame.style.map(_stretch_tone, subset=tone)
+        except AttributeError:  # pandas < 2.1
+            styled = frame.style.applymap(_stretch_tone, subset=tone)
+        st.dataframe(styled, hide_index=True, use_container_width=True, column_config=config)
+
+    sides = (("Buy", "🟢 Buy", "Long %"), ("Sell", "🔴 Sell", "Short %"))
+    st.markdown(f"#### 🎯 At {level:.0f}% now")
+    for side, label, pct in sides:
+        part = now_df[now_df["Side"] == side].sort_values("t", ascending=False) if not now_df.empty else now_df
+        st.markdown(f"**{label} — {len(part)}** ({tf} {pct} at {level:.0f}%+, newest first)")
+        if part.empty:
+            st.caption("None right now.")
+            continue
+        frame = pd.DataFrame({
+            "Symbol": part["Symbol"].str.replace("=X", "").to_numpy(),
+            "Turned 95%": [("Before the week's open" if o else when(t)) for t, o in zip(part["t"], part["at_open"])],
+            "Ago": [ago(t) for t in part["t"]],
+            "Price then": [fmt_price(s_, v) for s_, v in zip(part["Symbol"], part["then"])],
+            "Price now": [fmt_price(s_, v) for s_, v in zip(part["Symbol"], part["now"])],
+            "Pips since": [pips_txt(v) for v in part["Pips"]],
+            f"{pct} now": [f"{v:.0f}%" for v in part["Daily %"]]})
+        show(frame, ["Pips since"], {
+            "Turned 95%": st.column_config.TextColumn("Turned 95% (Pacific)", help=f"The hour the {tf} chart first reached {level:.0f}%."),
+            "Price then": st.column_config.TextColumn("Price then", help="That hour's close."),
+            "Pips since": st.column_config.TextColumn("Pips since", help="Price now against the price then; positive = in the trade's favour.")})
+
+    st.markdown(f"#### 📅 This week — pips by the end of the trading day")
+    st.caption("Each turn to 95% since the week's open (the first one of the day per symbol and side; a dip to 94% and back "
+               "the same day is not a new turn), and the pips from the price then to the day's close at midnight UTC "
+               "(4 pm Pacific), or to now while the day is still running.")
     if days.empty:
         st.caption("No turns to 95% since the week's open.")
         return
-    days = days.sort_values("t", ascending=False)
-    over = days[days["day_over"]]
-    c1, c2, c3 = st.columns(3)
-    c1.metric("Finished days: turns", len(over))
-    c2.metric("In profit at day end", f"{(over['Day pips'] > 0).mean() * 100:.0f}%" if len(over) else "–")
-    c3.metric("Avg pips at day end", f"{over['Day pips'].mean():+.1f}" if len(over) else "–")
-    st.dataframe(pd.DataFrame({
-        "Day (UTC)": days["Turned (UTC day)"].dt.strftime("%a %d %b"),
-        "Symbol": days["Symbol"].str.replace("=X", ""), "Side": days["Side"],
-        "Turned 95% (Pacific)": [fmt_t(t) for t in days["t"]],
-        "Price then": [fmt_price(s, v) for s, v in zip(days["Symbol"], days["then"])],
-        "Day end / now": [fmt_price(s, v) for s, v in zip(days["Symbol"], days["end"])],
-        "Pips": days["Day pips"].round(1),
-        "Status": ["Day over" if o else "Day still running" for o in days["day_over"]]}),
-        hide_index=True, use_container_width=True)
-    by_day = over.groupby(over["Turned (UTC day)"].dt.strftime("%a %d %b"))["Day pips"].agg(["count", "sum", "mean"])
-    if len(by_day):
-        st.caption("By day: " + " · ".join(f"{d}: {int(r['count'])} turns, {r['sum']:+.0f} pips in all ({r['mean']:+.1f} each)"
-                                         for d, r in by_day.iterrows()))
+    for side, label, pct in sides:
+        part = days[days["Side"] == side].sort_values("t", ascending=False)
+        over = part[part["day_over"]]
+        st.markdown(f"**{label} — {len(part)} turns**")
+        if part.empty:
+            st.caption("None this week.")
+            continue
+        c1, c2, c3, c4 = st.columns(4)
+        c1.metric("Finished days", len(over))
+        c2.metric("In profit at day end", f"{(over['Day pips'] > 0).mean() * 100:.0f}%" if len(over) else "–")
+        c3.metric("Avg pips at day end", f"{over['Day pips'].mean():+.1f}" if len(over) else "–")
+        c4.metric("Total pips", f"{over['Day pips'].sum():+.0f}" if len(over) else "–")
+        frame = pd.DataFrame({
+            "Day": part["Turned (UTC day)"].dt.strftime("%a %d %b").to_numpy(),
+            "Symbol": part["Symbol"].str.replace("=X", "").to_numpy(),
+            "Turned 95%": [when(t) for t in part["t"]],
+            "Price then": [fmt_price(s_, v) for s_, v in zip(part["Symbol"], part["then"])],
+            "Day end / now": [fmt_price(s_, v) for s_, v in zip(part["Symbol"], part["end"])],
+            "Pips": [pips_txt(v) for v in part["Day pips"]],
+            "Status": ["✅ Day over" if o else "⏳ Day still running" for o in part["day_over"]]})
+        show(frame, ["Pips"], {
+            "Day": st.column_config.TextColumn("Day (UTC)", help="The trading day, midnight to midnight UTC."),
+            "Turned 95%": st.column_config.TextColumn("Turned 95% (Pacific)"),
+            "Day end / now": st.column_config.TextColumn("Day end / now", help="The day's close, or the price now while the day is running."),
+            "Pips": st.column_config.TextColumn("Pips", help="Price at the day's end (or now) against the price then; positive = in the trade's favour.")})
+        by_day = over.groupby(over["Turned (UTC day)"].dt.strftime("%a %d %b"), sort=False)["Day pips"].agg(["count", "sum", "mean"])
+        if len(by_day):
+            st.caption("By day: " + " · ".join(f"{d}: {int(r['count'])} turns, {r['sum']:+.0f} pips ({r['mean']:+.1f} each)"
+                                             for d, r in by_day.iloc[::-1].iterrows()))
 
 
 def render_paper() -> None:
