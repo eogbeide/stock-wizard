@@ -3671,7 +3671,7 @@ def render_daily95() -> None:
     st.subheader(f"{tf} at {level:.0f}%")
     how = ("read at the end of every hour with the day's candle so far (as the Daily chart shows it then)"
            if tf == "Daily" else "read at the close of every 1-hour candle (the 1-hour chart, with the sidebar's other settings)")
-    st.caption(f"The {tf} chart's Long % (Buy) or Short % (Sell) at {level:.0f}% or more, {how}. Turned = the hour it first "
+    st.caption(f"Buy side only: the {tf} chart's Long % at {level:.0f}% or more, {how}. Turned = the hour it first "
                f"reached {level:.0f}%; Price then = that hour's close. A trading day ends at midnight UTC (4 pm Pacific), as the "
                "Daily chart's candles. Pips are before spreads. Refreshed every 2 minutes. "
                "For tracking only: in backtests (Mar 2024 - Dec 2026, after spreads) a turn to 95% lost on average: "
@@ -3694,7 +3694,7 @@ def render_daily95() -> None:
             styled = frame.style.applymap(_stretch_tone, subset=tone)
         st.dataframe(styled, hide_index=True, use_container_width=True, column_config=config)
 
-    sides = (("Buy", "🟢 Buy", "Long %"), ("Sell", "🔴 Sell", "Short %"))
+    sides = (("Buy", "🟢 Buy", "Long %"),)   # Buy only (user, 9 Dec 2026)
     st.markdown(f"#### 🎯 Every turn to {level:.0f}% this week")
     st.caption(f"Only turns after the week's open (symbols already there at the open are left out). "
                f"Kept after they drop below {level:.0f}%, so every one can be judged (a table of only those still at "
