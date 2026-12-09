@@ -3589,14 +3589,44 @@ def daily95_history(symbol: str, settings: dict) -> pd.DataFrame | None:
     return pd.DataFrame(rows, columns=["t", "long", "short", "open", "close"]).set_index("t")
 
 
-@st.cache_data(ttl=MTF_REFRESH_SECONDS - 10, max_entries=4, show_spinner="Reading each symbol's Daily chart hour by hour…")
-def run_daily95_scan(universe: tuple, settings: dict, level: float) -> dict:
+def hourly95_history(symbol: str, settings: dict) -> pd.DataFrame | None:
+    """The 1-hour chart's Long % and Short % at every finished hour since the week's
+    open (the 480 candles up to it, as the alerts read). Finished hours are kept."""
+    hcfg = dict(_chart_timeframe_config(settings, "Hourly"), period="1mo", interval="60m")
+    data = fetch_market_ohlc(symbol, "1mo", "60m")
+    min_bars = max(60, int(hcfg["trend_lookback"]) // 2)
+    if data.empty or len(data) <= min_bars:
+        return None
+    utc_idx = pd.DatetimeIndex(data.index).tz_convert("UTC")
+    key = ("1h", symbol, repr(sorted((k, repr(v)) for k, v in hcfg.items() if k not in ("right_padding",))))
+    store = _d95_store().setdefault(key, {})
+    first = max(min_bars, int((utc_idx < week_open(symbol)).sum()))
+    rows = []
+    for n in range(first + 1, len(data) + 1):
+        t, last = utc_idx[n - 1], n == len(data)
+        got = None if last else store.get(t)
+        if got is None:
+            df = prepare_indicators(data.iloc[max(0, n - 480):n], hcfg, symbol)
+            _, slope, _ = regression_line(df["Close"], hcfg["trend_lookback"])
+            p = probability_trade_read(classify_trade(symbol, df, slope, hcfg))
+            got = (safe_float(p["Long Probability"]), safe_float(p["Short Probability"]))
+            if not last:
+                store[t] = got
+        rows.append((t, *got, float(data["Open"].iat[n - 1]), float(data["Close"].iat[n - 1])))
+    if len(store) > 400:
+        for t in [t for t in store if t < utc_idx[first]]:
+            del store[t]
+    return pd.DataFrame(rows, columns=["t", "long", "short", "open", "close"]).set_index("t")
+
+
+@st.cache_data(ttl=MTF_REFRESH_SECONDS - 10, max_entries=4, show_spinner="Reading each symbol's chart hour by hour…")
+def run_daily95_scan(universe: tuple, settings: dict, level: float, timeframe: str = "Daily") -> dict:
     """Every time a symbol's Daily Long % or Short % reached `level` this week: when,
     the price then, the price at the end of that trading day (or now), and whether it is still there."""
     now_rows, day_rows, errors = [], [], []
     for sym in universe:
         try:
-            h = daily95_history(sym, settings)
+            h = (daily95_history if timeframe == "Daily" else hourly95_history)(sym, settings)
         except Exception as exc:  # noqa: BLE001
             errors.append(f"{sym}: {exc}"); continue
         if h is None or h.empty:
@@ -3633,16 +3663,18 @@ def run_daily95_scan(universe: tuple, settings: dict, level: float) -> dict:
 def render_daily95() -> None:
     """Symbols whose Daily chart is at 95% (Long or Short): since when, pips since, and how
     each one did by the end of its trading day."""
-    st.subheader("Daily at 95%")
     level = 95.0
-    st.caption(f"The Daily chart's Long % (Buy) or Short % (Sell) at {level:.0f}% or more, read at the end of every hour "
-               "with the day's candle so far (as the Daily chart shows it then). Turned = the hour it first reached "
-               f"{level:.0f}%; Price then = that hour's close. A trading day ends at midnight UTC (4 pm Pacific), as the "
+    tf = st.radio("Chart", ["Daily", "Hourly"], horizontal=True, key="d95_chart")
+    st.subheader(f"{tf} at {level:.0f}%")
+    how = ("read at the end of every hour with the day's candle so far (as the Daily chart shows it then)"
+           if tf == "Daily" else "read at the close of every 1-hour candle (the 1-hour chart, with the sidebar's other settings)")
+    st.caption(f"The {tf} chart's Long % (Buy) or Short % (Sell) at {level:.0f}% or more, {how}. Turned = the hour it first "
+               f"reached {level:.0f}%; Price then = that hour's close. A trading day ends at midnight UTC (4 pm Pacific), as the "
                "Daily chart's candles. Pips are before spreads. Refreshed every 2 minutes. "
                "For tracking only: the backtest of buying at 95% on Daily + 2-hour lost money.")
-    if st.button("Scan Daily 95% now", key="d95_run", use_container_width=True):
+    if st.button(f"Scan {tf} 95% now", key="d95_run", use_container_width=True):
         run_daily95_scan.clear()
-    res = run_daily95_scan(tuple(sorted(current_universe)), cfg, level)
+    res = run_daily95_scan(tuple(sorted(current_universe)), cfg, level, tf)
     for err in res["errors"]:
         st.caption(err)
     st.caption(f"Last scan: {res['timestamp']}")
@@ -3658,7 +3690,7 @@ def render_daily95() -> None:
             "Turned 95% (Pacific)": [("At the week's open " if o else "") + fmt_t(t) for t, o in zip(now_df["t"], now_df["at_open"])],
             "Price then": [fmt_price(s, v) for s, v in zip(now_df["Symbol"], now_df["then"])],
             "Price now": [fmt_price(s, v) for s, v in zip(now_df["Symbol"], now_df["now"])],
-            "Pips": now_df["Pips"].round(1), "Daily % now": now_df["Daily %"].round(0)}),
+            "Pips": now_df["Pips"].round(1), f"{tf} % now": now_df["Daily %"].round(0)}),
             hide_index=True, use_container_width=True)
     days = pd.DataFrame(res["days"])
     st.markdown("**📅 This week — each turn to 95% and the pips by the end of that trading day**")
