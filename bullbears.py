@@ -3692,8 +3692,7 @@ def render_daily95() -> None:
         d["Turns"] = d.groupby(["Symbol", "Side"])["t"].transform("size")
         return d.drop_duplicates(["Symbol", "Side"], keep="first")
 
-    if tf == "Daily":   # no duplicates on the Daily view (user, 9 Dec 2026)
-        now_df, days = first_turns(now_df), first_turns(days)
+    now_df, days = first_turns(now_df), first_turns(days)   # no duplicates (user, 9 Dec 2026)
     when = lambda t: t.tz_convert(PACIFIC).strftime("%a %d %b, %H:%M")
     ago = lambda t: _ago(t).strip("()")
     pips_txt = lambda v: f"{v:+.1f} pips".replace("-", "−") if pd.notna(v) else ""
@@ -3711,12 +3710,11 @@ def render_daily95() -> None:
                f"Kept after they drop below {level:.0f}%, so every one can be judged (a table of only those still at "
                f"{level:.0f}% would show just the winners). Pips now = price now against the price then; "
                f"Pips at drop = at the close of the hour it fell below {level:.0f}%."
-               + (" Daily: one row per symbol, its first turn this week." if tf == "Daily" else ""))
+               + " One row per symbol: its first turn this week.")
     for side, label, pct in sides:
         part = now_df[now_df["Side"] == side].sort_values("t", ascending=False) if not now_df.empty else now_df
         on = int(part["still"].sum()) if len(part) else 0
-        unit = "symbols" if tf == "Daily" else "turns"
-        st.markdown(f"**{label} — {len(part)} {unit}, {on} still at {level:.0f}%** ({tf} {pct}, newest first)")
+        st.markdown(f"**{label} — {len(part)} symbols, {on} still at {level:.0f}%** ({tf} {pct}, newest first)")
         if part.empty:
             st.caption("None this week.")
             continue
@@ -3752,7 +3750,7 @@ def render_daily95() -> None:
     for side, label, pct in sides:
         part = days[days["Side"] == side].sort_values("t", ascending=False)
         over = part[part["day_over"]]
-        st.markdown(f"**{label} — {len(part)} {'symbols' if tf == 'Daily' else 'turns'}**")
+        st.markdown(f"**{label} — {len(part)} symbols**")
         if part.empty:
             st.caption("None this week.")
             continue
