@@ -3828,6 +3828,12 @@ def _stretch_tone(v):
     return ""
 
 
+def after_open_count(stretches, states, on_now: bool = False) -> int:
+    """How many stretches in `states` began after the week's open (and are still on, if on_now)."""
+    return sum(1 for e in (stretches or []) if e["state"] in states and not e["before"]
+               and (not on_now or pd.isna(e["end"])))
+
+
 def render_stretch_tables(week: pd.DataFrame, word: str, daily: bool, stocks: bool, show_read: bool = False,
                           title: str | None = None, full_week: bool = False) -> None:
     """Two tables for one group: the stretches on now (newest first), then every
@@ -3890,9 +3896,7 @@ def render_stretch_tables(week: pd.DataFrame, word: str, daily: bool, stocks: bo
         t = t[~t["_old"]]
         on_now = int(t["_on"].sum())
         st.markdown(f"**📅 {title or word} this week — {len(t)}** (began after the week's open; {on_now} on now; newest first)")
-        st.caption((f"{old} already on when the week opened are left out. " if old else "")
-                   + "Measured from the price when it began (the open of the day while that day's candle is still "
-                   "forming).")
+        st.caption("Measured from the price when it began (the open of the day while that day's candle is still forming).")
         if t.empty:
             st.caption("None began this week yet.")
             return
@@ -3902,8 +3906,6 @@ def render_stretch_tables(week: pd.DataFrame, word: str, daily: bool, stocks: bo
     # Only what began after this week's open: those are the actionable ones.
     now_rows, old = t[t["_on"] & ~t["_old"]], int((t["_on"] & t["_old"]).sum())
     st.markdown(f"**🆕 {title or word} now — {len(now_rows)}** (began after the week's open; newest first)")
-    if old:
-        st.caption(f"{old} more were already on when the week opened and are left out (their start is last week).")
     if now_rows.empty:
         st.caption("None since the week opened.")
     else:
@@ -4224,10 +4226,12 @@ with tab_alignment:
             f"{len(mtf_saved['insufficient'])} lacking sufficient data · "
             f"{len(mtf_saved['errors'])} errors"
         )
+        # Bullish / Bearish: only alignments that began after the week's open and are on now.
+        mtf_count = lambda g: (after_open_count(mtf_saved.get("stretches"), [g], on_now=True) if g in ("Bullish", "Bearish")
+                               else int(mtf_df["Group"].eq(g).sum()) if not mtf_df.empty else 0)
         metrics = st.columns(4)
         for col, (group, label) in zip(metrics, groups):
-            count = int(mtf_df["Group"].eq(group).sum()) if not mtf_df.empty else 0
-            col.metric(label, count)
+            col.metric(label, mtf_count(group))
 
         if mtf_df.empty:
             st.info("No symbols had sufficient Daily and Hourly data.")
@@ -4262,7 +4266,7 @@ with tab_alignment:
                 ("Unconfirmed", "⚪ WAIT / Other", "No unconfirmed symbols in this scan."),
             )
             category_tabs = st.tabs([
-                f"{label} ({int(mtf_df['Group'].eq(group).sum())})"
+                f"{label} ({mtf_count(group)})"
                 for group, label, _ in mtf_sections
             ] + ["📜 Server history (2-hour, emails)"])
             with category_tabs[-1]:
@@ -4276,7 +4280,9 @@ with tab_alignment:
                         subset = subset.sort_values(
                             ["_Joint Edge", "Symbol"], ascending=[False, True]
                         )
-                    st.markdown(f"#### {heading} — {len(subset)} symbols")
+                    n_shown = mtf_count(group) if group in ("Bullish", "Bearish") else len(subset)
+                    st.markdown(f"#### {heading} — {n_shown} symbols"
+                                + (" aligned since the week's open" if group in ("Bullish", "Bearish") else ""))
                     if subset.empty:
                         st.info(empty_message)
                     else:
@@ -4472,7 +4478,12 @@ def render_single_chart(timeframe: str) -> None:
         groups = (("Long favored", "🟢 Long favored"), ("Short favored", "🔴 Short favored"),
                   ("Watch", "🟡 Watch"), ("WAIT", "⚪ WAIT"))
         pick = lambda g: hdf[hdf["Read"].isin(["Buy Watch", "Sell Watch"])] if g == "Watch" else hdf[hdf["Read"].eq(g)]
-        h_tabs = st.tabs([f"{label} ({len(pick(g))})" for g, label in groups])
+        stretch_list = hourly_saved.get("stretches") or []
+        counts = {"Long favored": after_open_count(stretch_list, ["Long favored"]),
+                  "Short favored": after_open_count(stretch_list, ["Short favored"]),
+                  "Watch": after_open_count(stretch_list, ["Buy Watch", "Sell Watch"]),
+                  "WAIT": len(pick("WAIT"))}   # counts: only what began after the week's open
+        h_tabs = st.tabs([f"{label} ({counts[g]})" for g, label in groups])
         for h_tab, (g, label) in zip(h_tabs, groups):
             with h_tab:
                 if g == "WAIT":
