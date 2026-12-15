@@ -4144,9 +4144,12 @@ with tab_alignment:
         "bias; Hourly provides suggested entry/target/stop levels for aligned symbols. "
         "Watch signals are NOT confirmed entries. Scores are not calibrated probabilities."
     )
-    with st.expander("📧 Email alerts — paused", expanded=False):
-        st.warning("Trade emails are paused (8 Dec 2026). A corrected backtest, which judges each fill only on "
-                   "what was known at the time, showed these alignment trades lose slightly on average.")
+    with st.expander("📧 Email notices — new alignments and Daily turns", expanded=False):
+        st.info("You get a short email as soon as a symbol's Daily and intraday charts start pointing the same way "
+                "(Watch counts; 2-hour candles for Forex, 1-hour for Stocks), and as soon as a Daily chart turns Long or "
+                "Short favored (today's candle so far). At most once a day per symbol and side, checked every 15 minutes.")
+        st.warning("Trade emails (limit order, entry, close) are paused (8 Dec 2026). A corrected backtest, which judges "
+                   "each fill only on what was known at the time, showed these alignment trades lose slightly on average.")
         st.write(
             "How the paused alerts worked: when a symbol newly turns Buy Favored (or Sell Favored) on both the Daily and the "
             "intraday chart (2-hour candles for Forex, 1-hour for Stocks), the Stock Wizard server "
