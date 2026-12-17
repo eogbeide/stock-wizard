@@ -4163,10 +4163,9 @@ with tab_alignment:
         "bias; Hourly provides suggested entry/target/stop levels for aligned symbols. "
         "Watch signals are NOT confirmed entries. Scores are not calibrated probabilities."
     )
-    with st.expander("📧 Email notices — Weekly BUY / SELL turns", expanded=False):
-        st.info("You get a short email as soon as a symbol's weekly candle so far turns Weekly BUY or Weekly SELL "
-                "(the rule on the Weekly tab). At most once a week per symbol and side, checked every 15 minutes. "
-                "The alignment and Daily-turn notices are off (17 Dec 2026).")
+    with st.expander("📧 Email alerts — off", expanded=False):
+        st.info("Only the Stock Wizard Sell-off Buys emails are sent now (17 Dec 2026). The alignment, Daily-turn "
+                "and Weekly notices are off.")
         st.warning("Trade emails (limit order, entry, close) are paused (8 Dec 2026). A corrected backtest, which judges "
                    "each fill only on what was known at the time, showed these alignment trades lose slightly on average.")
         st.write(
@@ -4555,8 +4554,7 @@ with tab_weekly:
     st.subheader("Weekly chart")
     st.caption("This week's candle so far, with the EMA 9, SMA 35, Bollinger Bands (20, 2), RSI 14 and MACD (12, 26, 9). "
                "**Weekly BUY**: close above the EMA 9, EMA 9 above the SMA 35, MACD above its signal and RSI above 50. "
-               "**Weekly SELL**: the reverse. Only symbols that turned this week are listed. "
-               "An email goes out as soon as one turns (checked every 15 minutes, once a week per symbol and side).")
+               "**Weekly SELL**: the reverse. Only symbols that turned this week are listed. No emails (17 Dec 2026).")
     if st.button("Scan Weekly now", key=f"weekly_run_{asset_class}", use_container_width=True):
         run_weekly_scan.clear()
     weekly_saved = run_weekly_scan(tuple(sorted(current_universe)))
