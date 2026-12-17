@@ -2967,6 +2967,23 @@ def calculate_chart_rsi(close: pd.Series, period: int = 14) -> pd.Series:
     return result.mask((avg_gain == 0) & (avg_loss == 0), 50.0)
 
 
+def weekly_states(d: pd.DataFrame) -> pd.DataFrame:
+    """Weekly candles with the EMA 9, SMA 35, MACD (12, 26, 9), RSI 14 and each week's state:
+    Buy = close above the EMA 9, EMA 9 above the SMA 35, MACD above its signal, RSI above 50;
+    Sell = the reverse; otherwise Other. Same rule as the server's Weekly notices
+    (stock-wizard-web app/mtf.py weekly_states; keep the two the same)."""
+    d = d.copy()
+    c = coerce_series(d["Close"])
+    d["ema9"], d["sma35"] = ema(c, 9), c.rolling(35, min_periods=35).mean()
+    d["macd"] = ema(c, 12) - ema(c, 26)
+    d["signal"] = ema(d["macd"], 9)
+    d["rsi"] = calculate_chart_rsi(c, 14)
+    buy = (c > d["ema9"]) & (d["ema9"] > d["sma35"]) & (d["macd"] > d["signal"]) & (d["rsi"] > 50)
+    sell = (c < d["ema9"]) & (d["ema9"] < d["sma35"]) & (d["macd"] < d["signal"]) & (d["rsi"] < 50)
+    d["state"] = np.where(buy, "Buy", np.where(sell, "Sell", "Other"))
+    return d
+
+
 def scan_rsi_oversold(symbol: str, timeframe: str, settings: dict) -> dict | None:
     """Return current RSI <= 30 symbols with closing-price regression trend."""
     daily = timeframe == "Daily"
@@ -3071,7 +3088,7 @@ def render_tradingview_style_chart(symbol: str, df: pd.DataFrame, timeframe: str
     ax = fig.add_subplot(gs[0])
     rsi_ax = fig.add_subplot(gs[1], sharex=ax)
     fig.subplots_adjust(left=0.09, right=0.865, top=0.93, bottom=0.105)
-    fig.suptitle(f"{symbol.replace('=X', '').replace('USD', '/USD') if symbol == 'GBPUSD=X' else symbol} · {('1h' if timeframe == 'Hourly' else '1D')}  |  Candlesticks & Trend Indicators",
+    fig.suptitle(f"{symbol.replace('=X', '').replace('USD', '/USD') if symbol == 'GBPUSD=X' else symbol} · {({'Hourly': '1h', 'Weekly': '1W'}.get(timeframe, '1D'))}  |  Candlesticks & Trend Indicators",
                  fontsize=14, fontweight="bold", y=0.975)
 
     up_color, down_color = "#0f9d82", "#e04451"
@@ -3097,11 +3114,13 @@ def render_tradingview_style_chart(symbol: str, df: pd.DataFrame, timeframe: str
     ax.plot(x, slow.to_numpy(dtype=float), color="#1686c4", linewidth=2.2, label="SMA 35", zorder=6)
     su = superup.to_numpy(dtype=bool)
     stline = superline.to_numpy(dtype=float)
+    if timeframe == "Weekly":   # the weekly view has SuperTrend hidden, as on the user's TradingView chart
+        stline = np.full(len(x), np.nan)
     # Use separate series to avoid drawing vertical connections across trend flips.
     ax.plot(x, np.where(su, stline, np.nan), color="#237e52", linewidth=2.4,
-            label="SuperTrend Bull", drawstyle="steps-post", zorder=6)
+            label=None if timeframe == "Weekly" else "SuperTrend Bull", drawstyle="steps-post", zorder=6)
     ax.plot(x, np.where(~su, stline, np.nan), color="#f5a53b", linewidth=2.4,
-            label="SuperTrend Bear", drawstyle="steps-post", zorder=6)
+            label=None if timeframe == "Weekly" else "SuperTrend Bear", drawstyle="steps-post", zorder=6)
     ax.yaxis.tick_right()
     ax.yaxis.set_label_position("right")
     ax.grid(True, alpha=.13)
@@ -3186,7 +3205,7 @@ try:
         st.info("Auto-refresh paused after an hour. Reload the page to resume it.")
 except ImportError:
     pass
-tab_alignment, tab_daily, tab_chart = st.tabs(["MTF Alignment", "Daily", "Trading Chart"])
+tab_alignment, tab_daily, tab_weekly, tab_chart = st.tabs(["MTF Alignment", "Daily", "Weekly", "Trading Chart"])
 
 
 def _chart_timeframe_config(base_cfg: dict, timeframe: str) -> dict:
@@ -4144,10 +4163,10 @@ with tab_alignment:
         "bias; Hourly provides suggested entry/target/stop levels for aligned symbols. "
         "Watch signals are NOT confirmed entries. Scores are not calibrated probabilities."
     )
-    with st.expander("📧 Email notices — new alignments and Daily turns", expanded=False):
-        st.info("You get a short email as soon as a symbol's Daily and intraday charts start pointing the same way "
-                "(Watch counts; 2-hour candles for Forex, 1-hour for Stocks), and as soon as a Daily chart turns Long or "
-                "Short favored (today's candle so far). At most once a day per symbol and side, checked every 15 minutes.")
+    with st.expander("📧 Email notices — Weekly BUY / SELL turns", expanded=False):
+        st.info("You get a short email as soon as a symbol's weekly candle so far turns Weekly BUY or Weekly SELL "
+                "(the rule on the Weekly tab). At most once a week per symbol and side, checked every 15 minutes. "
+                "The alignment and Daily-turn notices are off (17 Dec 2026).")
         st.warning("Trade emails (limit order, entry, close) are paused (8 Dec 2026). A corrected backtest, which judges "
                    "each fill only on what was known at the time, showed these alignment trades lose slightly on average.")
         st.write(
@@ -4504,4 +4523,89 @@ def render_single_chart(timeframe: str) -> None:
 
 with tab_daily:
     render_single_chart("Daily")
+
+
+@st.cache_data(ttl=600, max_entries=4, show_spinner="Reading each symbol's weekly chart…")
+def run_weekly_scan(universe: tuple) -> dict:
+    """Each symbol's weekly state on this week's candle so far, and when it began.
+    Shared by every visitor; weekly candles change slowly, so every 10 minutes."""
+    rows, errors = [], []
+    for sym in universe:
+        try:
+            d = fetch_market_ohlc(sym, "5y", "1wk")
+            if len(d) < 70:
+                continue
+            w = weekly_states(d)
+            states = w["state"].to_numpy()
+            k = len(w) - 1
+            while k > 0 and states[k - 1] == states[-1]:
+                k -= 1
+            last = w.iloc[-1]
+            rows.append({"Symbol": sym, "state": states[-1], "weeks": len(w) - k,
+                         "since": w.index[k], "then": float(w["Open"].iloc[k]), "now": float(last["Close"]),
+                         "ema9": float(last["ema9"]), "sma35": float(last["sma35"]), "macd": float(last["macd"]),
+                         "signal": float(last["signal"]), "rsi": float(last["rsi"])})
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"{sym}: {exc}")
+    gc.collect()
+    return {"rows": rows, "errors": errors, "timestamp": pd.Timestamp.now(tz=PACIFIC).strftime("%Y-%m-%d %H:%M:%S %Z")}
+
+
+with tab_weekly:
+    st.subheader("Weekly chart")
+    st.caption("This week's candle so far, with the EMA 9, SMA 35, Bollinger Bands (20, 2), RSI 14 and MACD (12, 26, 9). "
+               "**Weekly BUY**: close above the EMA 9, EMA 9 above the SMA 35, MACD above its signal and RSI above 50. "
+               "**Weekly SELL**: the reverse. Only symbols that turned this week are listed. "
+               "An email goes out as soon as one turns (checked every 15 minutes, once a week per symbol and side).")
+    if st.button("Scan Weekly now", key=f"weekly_run_{asset_class}", use_container_width=True):
+        run_weekly_scan.clear()
+    weekly_saved = run_weekly_scan(tuple(sorted(current_universe)))
+    for err in weekly_saved["errors"]:
+        st.caption(err)
+    wdf = pd.DataFrame(weekly_saved["rows"])
+    st.caption(f"Last scan: {weekly_saved['timestamp']}")
+    if wdf.empty:
+        st.info("No weekly data for this scan.")
+    else:
+        new = wdf[wdf["weeks"].eq(1) & wdf["state"].ne("Other")]   # began on this week's candle
+        money = "$" if asset_class == "Stocks" else "Pips"
+        w_tabs = st.tabs([f"🟢 Weekly BUY ({int(new['state'].eq('Buy').sum())})",
+                          f"🔴 Weekly SELL ({int(new['state'].eq('Sell').sum())})"])
+        for w_tab, side in zip(w_tabs, ("Buy", "Sell")):
+            with w_tab:
+                part = new[new["state"].eq(side)]
+                if part.empty:
+                    st.info(f"No symbol turned Weekly {side.upper()} this week yet.")
+                    continue
+                sg = 1 if side == "Buy" else -1
+                table = pd.DataFrame([{
+                    "Symbol": r["Symbol"],
+                    "Price Then": fmt_price(r["Symbol"], r["then"]),
+                    "Price Now": fmt_price(r["Symbol"], r["now"]),
+                    money: _pips_or_dollars(r["Symbol"], sg * (r["now"] - r["then"]) / pip_size(r["Symbol"])),
+                    "EMA 9": fmt_price(r["Symbol"], r["ema9"]),
+                    "SMA 35": fmt_price(r["Symbol"], r["sma35"]),
+                    "RSI 14": f"{r['rsi']:.1f}",
+                    "MACD / Signal": f"{r['macd']:+.4g} / {r['signal']:+.4g}",
+                } for r in part.sort_values("Symbol").to_dict("records")])
+                try:
+                    styled = table.style.map(_stretch_tone, subset=[money])
+                except AttributeError:  # pandas < 2.1
+                    styled = table.style.applymap(_stretch_tone, subset=[money])
+                st.dataframe(styled, hide_index=True, use_container_width=True, column_config={
+                    "Price Then": st.column_config.TextColumn("Price Then", help="This week's open."),
+                    money: st.column_config.TextColumn(money, help="Price now against this week's open, positive = in the trade's favour."),
+                })
+    st.markdown("#### Weekly chart")
+    w_symbols = _sort_symbols_alpha(current_universe)
+    w_symbol = st.selectbox("Symbol", w_symbols, index=w_symbols.index(symbol) if symbol in w_symbols else 0,
+                            key=f"weekly_chart_symbol_{asset_class}")
+    w_data = fetch_market_ohlc(w_symbol, "5y", "1wk")
+    if w_data.empty:
+        st.warning(f"No weekly price data is available for {w_symbol}.")
+    else:
+        w_last = weekly_states(w_data).iloc[-1]
+        w_word = {"Buy": "🟢 Weekly BUY", "Sell": "🔴 Weekly SELL"}.get(w_last["state"], "⚪ Neither (no Weekly signal)")
+        st.markdown(f"**{w_word}** · RSI {w_last['rsi']:.1f} · MACD {w_last['macd']:+.4g} vs signal {w_last['signal']:+.4g}")
+        render_tradingview_style_chart(w_symbol, w_data, "Weekly")
 
